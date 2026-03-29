@@ -1,0 +1,146 @@
+---
+title: "201224_tissue_ab_concentrations"
+author: "Benedict Morin"
+date: "2024-12-20"
+output: html_document
+---
+
+
+
+```{r, include=FALSE, echo = FALSE}
+
+# all packages that have to been loaded 
+library(ggplot2)
+library(readxl)
+library(dplyr)
+library(openxlsx)
+library(quantreg)
+library(Matrix)
+library(emmeans)
+library(tidyr)
+library(glmnet)
+library(pROC)
+library(purrr) 
+library(scales)
+library(grid)  
+library(lubridate)
+library(broom)
+library(stringr)
+library(rstatix)
+library(ggsignif)
+
+
+
+
+
+```
+
+#** Loading of data ** 
+
+```{r, echo = FALSE, include = FALSE}
+
+getwd() #use import dataset 
+excel_file <- "/Users/bmorin/Documents/Docs_PhD/Documents/R/201224_ab_in_tissues.xlsx"
+data_ab <- read_excel(excel_file)
+
+
+```
+
+
+#** Plot ** 
+
+```{r, echo = FALSE}
+
+mean_MIC <- 0.22  # example
+
+plot_ab <- ggplot(data = data_ab,
+                  aes(x = factor(Patient),
+                      y = Free_concentration)) +
+
+  # Dotted arrows from mean_MIC line to dots
+  geom_segment(
+    aes(x = Patient,
+        xend = Patient,
+        y = mean_MIC,
+        yend = Free_concentration),
+    linetype = "dotted",
+    size = 1,
+    color = "gray",
+    arrow = arrow(length = unit(0.2, "cm"))
+  ) +
+
+  # Dot plot
+  geom_point(
+    size = 7,
+    color = "black",
+    shape = 21,
+    fill = "navyblue",
+    stroke = 0.7,
+    alpha = 0.7,
+    position = position_dodge(width = 0.2)
+  ) +
+
+  # Horizontal MIC line
+  geom_hline(
+    yintercept = mean_MIC,
+    color = "brown",
+    linetype = "solid",
+    size = 1
+  ) +
+
+  # MIC annotation
+  annotate(
+    "text",
+    x = 1.3,
+    y = mean_MIC - 1,
+    label = "paste('mean MIC ', italic('S. aureus'))",
+    parse = TRUE,
+    color = "brown",
+    size = 4,
+    hjust = 0.5
+  ) +
+
+  # Fold MIC labels (rounded to EVEN numbers only)
+  geom_text(
+    aes(
+      x = Patient,
+      y = (Free_concentration + mean_MIC) / 2,
+      label = paste0("x", round(fold_MIC / 2) * 2)
+    ),
+    color = "black",
+    size = 5,
+    angle = 90,
+    vjust = -0.5
+  ) +
+
+  # Labels
+  labs(
+    title = "Interstitial fluid concentration of flucloxacillin",
+    x = NULL,
+    y = expression("Interstitial fluid concentration ("*mu*"g/mL)")
+  ) +
+
+  # Axis scaling
+  scale_x_discrete(expand = c(0.1, 0)) +
+  scale_y_continuous(limits = c(-2, 25)) +
+
+  # Theme
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",
+    plot.background = element_rect(fill = "white", color = NA),
+    plot.margin = margin(10, 10, 10, 10),
+    aspect.ratio = 0.9
+  )
+
+print(plot_ab)
+
+ggsave("plot_DAPI_comparison_median.svg", plot = plot_ab, device = "svg", width = 7, height = 5)
+
+
+
+```
+

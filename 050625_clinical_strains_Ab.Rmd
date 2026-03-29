@@ -1,0 +1,340 @@
+---
+title: "310125_clinical_strains_monoculture"
+author: "Benedict Morin"
+date: "2025-01-31"
+output: html_document
+---
+
+
+
+```{r, include=FALSE, echo = FALSE}
+
+
+# all packages that have to been loaded 
+library(ggplot2)
+library(readxl)
+library(dplyr)
+library(openxlsx)
+library(quantreg)
+library(Matrix)
+library(emmeans)
+library(tidyr)
+library(glmnet)
+library(pROC)
+library(purrr) 
+library(scales)
+library(grid)  
+library(lubridate)
+library(broom)
+library(stringr)
+library(rstatix)
+library(ggsignif)
+library(ggnewscale)
+library(patchwork)
+library(ggpubr)
+library(tidyverse)
+
+
+```
+
+#** Loading of data ** 
+
+
+```{r, echo = FALSE, include = FALSE}
+
+setwd("/Users/bmorin/Documents/Docs_phd/Documents/R")
+
+CEF_data <- read.csv("Cefazoline.csv")
+
+FLOX_data <- read.csv("Flucloxacilin.csv")
+
+
+
+
+
+```
+
+#** plot CEF ** 
+
+```{r, echo = FALSE}
+
+# Rename column "time..h." to "Time"
+CEF_data <- CEF_data %>%
+  rename(Time = time..h.)
+
+# 2. Pivot to long format
+CEF_long <- CEF_data %>%
+  pivot_longer(
+    cols = -Time,
+    names_to = "Sample",
+    values_to = "CFU"
+  )
+
+# 3. Extract strain and treatment
+CEF_long <- CEF_long %>%
+  mutate(
+    BaseStrain = str_extract(Sample, "^P\\d+|Pi\\d+"),
+    Treatment = ifelse(str_detect(Sample, "with"), "With Antibiotic", "No Antibiotic"),
+    Group = paste(BaseStrain, Treatment, sep = " - ")  # Unique group for each strain+treatment
+  )
+
+# 4. Summarize: median + IQR
+CEF_summary <- CEF_long %>%
+  group_by(Time, Group, BaseStrain, Treatment) %>%
+  summarise(
+    Median_CFU = median(CFU, na.rm = TRUE),
+    Q1 = quantile(CFU, 0.25, na.rm = TRUE),
+    Q3 = quantile(CFU, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+CEF_summary <- CEF_summary %>%
+  mutate(Group = ifelse(Group == "NA - With Antibiotic", "P2 - With Antibiotic", Group),
+         BaseStrain = ifelse(Group == "P2 - With Antibiotic", "P2", BaseStrain))
+
+# Define shades of blue for each strain
+blue_palette <- c(
+  "P1"  = "#1B9E77",
+  "P2"  = "#D95F02",
+  "P9"  = "#7570B3",
+  "P13" = "#E7298A",
+  "P14" = "#66A61E",
+  "Pi1" = "#E6AB02"
+)
+
+ggplot(CEF_summary, aes(x = Time, y = Median_CFU, group = Group, color = BaseStrain)) +
+  geom_line(linetype = "dotted", size = 1) +
+  geom_point(
+    aes(fill = BaseStrain),
+    shape = 21,
+    color = "black",  # black outline
+    size = 5,
+    alpha = 0.9,
+    stroke = 1.2
+  ) +
+  geom_errorbar(aes(ymin = Q1, ymax = Q3), width = 0.3, linewidth = 0.8) +
+  scale_color_manual(values = blue_palette) +
+  scale_fill_manual(values = blue_palette) +
+  scale_y_log10(limits = c(1, 1e9)) +
+  labs(
+    x = "Time [hours]",
+    y = "CFU/mL [log]",
+    title = "Cefazolin"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",  # Hide legend
+    plot.background = element_rect(color = NA, fill = "white"),
+    plot.margin = margin(10, 10, 10, 10),
+    aspect.ratio = 0.8
+  ) +
+  guides(color = "none", fill = "none")  # Ensure no legend
+
+ggsave("plot_DAPI_comparison_median.svg", device = "svg", width = 7, height = 5)
+
+
+
+######## all first in gray, follow up in blue #######
+
+CEF_summary <- CEF_summary %>%
+  mutate(
+    FirstTime = Time == min(Time, na.rm = TRUE)
+  )
+
+ggplot(CEF_summary, aes(x = Time, y = Median_CFU, group = Group)) +
+  
+  # Lines: ALL BLACK
+  geom_line(color = "black", linetype = "dotted", linewidth = 1) +
+  
+  # Error bars: BLACK
+  geom_errorbar(
+    aes(ymin = Q1, ymax = Q3),
+    width = 0.3,
+    linewidth = 0.8,
+    color = "black"
+  ) +
+  
+  # Points: Gray for first time, Navy for others
+  geom_point(
+    aes(fill = FirstTime),
+    shape = 21,
+    color = "black",
+    size = 5,
+    alpha = 0.4,
+    stroke = 1.2
+  ) +
+  
+  scale_fill_manual(
+    values = c("TRUE" = "gray60", "FALSE" = "navyblue")
+  ) +
+  
+  scale_y_log10(limits = c(1, 1e9)) +
+  
+  labs(
+    x = "Time [hours]",
+    y = "CFU/mL [log]",
+    title = "Cefazolin"
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.5),
+    legend.position = "none",
+    plot.background = element_rect(fill = "white"),
+    plot.margin = margin(10, 10, 10, 10),
+    aspect.ratio = 0.8
+  )
+
+ggsave("plot_DAPI_comparison_median.svg", device = "svg", width = 7, height = 5)
+
+
+```
+
+
+#** Plot for Flox ** 
+
+```{r, echo = FALSE}
+
+# 1. Rename time column
+FLOX_data <- FLOX_data %>%
+  rename(Time = time..h.)
+
+FLOX_data[,-1] <- lapply(FLOX_data[,-1], as.numeric)
+
+
+# 2. Pivot to long format
+FLOX_long <- FLOX_data %>%
+  pivot_longer(
+    cols = -Time,
+    names_to = "Sample",
+    values_to = "CFU"
+  ) %>%
+  mutate(
+    BaseStrain = str_extract(Sample, "^P\\d+|Pi\\d+"),
+    Treatment = ifelse(str_detect(Sample, "with"), "With Antibiotic", "No Antibiotic"),
+    Group = paste(BaseStrain, Treatment, sep = " - ")
+  )
+
+# 3. Summarize with median and IQR
+FLOX_summary <- FLOX_long %>%
+  group_by(Time, Group, BaseStrain, Treatment) %>%
+  summarise(
+    Median_CFU = median(CFU, na.rm = TRUE),
+    Q1 = quantile(CFU, 0.25, na.rm = TRUE),
+    Q3 = quantile(CFU, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  # Fix missing strain label if needed
+  mutate(
+    Group = ifelse(Group == "NA - With Antibiotic", "P2 - With Antibiotic", Group),
+    BaseStrain = ifelse(Group == "P2 - With Antibiotic", "P2", BaseStrain)
+  )
+
+# 4. Define red/brown color palette
+brown_red_palette <- c(
+  "P1"  = "#1B9E77",
+  "P2"  = "#D95F02",
+  "P9"  = "#7570B3",
+  "P13" = "#E7298A",
+  "P14" = "#66A61E",
+  "Pi1" = "#E6AB02"
+)
+
+ggplot(FLOX_summary, aes(x = Time, y = Median_CFU, group = Group, color = BaseStrain)) +
+  geom_line(size = 0.5) +
+  geom_point(
+    aes(fill = BaseStrain),
+    shape = 21,
+    color = "black",  # black outline
+    size = 4,
+    alpha = 0.9,
+    stroke = 1.2
+  ) +
+  geom_errorbar(aes(ymin = Q1, ymax = Q3), width = 0.3, linewidth = 0.8) +
+  scale_color_manual(values = blue_palette) +
+  scale_fill_manual(values = blue_palette) +
+  scale_y_log10(limits = c(1, 1e9)) +
+  labs(
+    x = "Time [hours]",
+    y = "CFU/mL",
+    title = "Flucloxacillin"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",
+    plot.background = element_rect(color = NA, fill = "white"),
+    plot.margin = margin(10, 10, 10, 10),
+    aspect.ratio = 0.8
+  ) +
+  guides(color = "none", fill = "none")
+
+ggsave("plot_CEF_median.svg", device = "svg", width = 7, height = 5)
+
+
+####### gray and navyblue #######
+
+FLOX_summary <- FLOX_summary %>%
+  mutate(
+    FirstTime = Time == min(Time, na.rm = TRUE)
+  )
+
+ggplot(FLOX_summary, aes(x = Time, y = Median_CFU, group = Group)) +
+  
+  # Lines: ALL BLACK
+  geom_line(color = "black", linetype = "dotted", linewidth = 1) +
+  
+  # Error bars: BLACK
+  geom_errorbar(
+    aes(ymin = Q1, ymax = Q3),
+    width = 0.3,
+    linewidth = 0.8,
+    color = "black"
+  ) +
+  
+  # Points: Gray for first time, Navy for others
+  geom_point(
+    aes(fill = FirstTime),
+    shape = 21,
+    color = "black",
+    size = 5,
+    alpha = 0.4,
+    stroke = 1.2
+  ) +
+  
+  scale_fill_manual(
+    values = c("TRUE" = "gray60", "FALSE" = "navyblue")
+  ) +
+  
+  scale_y_log10(limits = c(1, 1e9)) +
+  
+  labs(
+    x = "Time [hours]",
+    y = "CFU/mL [log]",
+    title = "Flucloxacillin"
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.5),
+    legend.position = "none",
+    plot.background = element_rect(fill = "white"),
+    plot.margin = margin(10, 10, 10, 10),
+    aspect.ratio = 0.8
+  )
+
+
+ggsave("plot_CEF_median.svg", device = "svg", width = 7, height = 5)
+
+
+```
+
