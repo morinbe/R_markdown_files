@@ -1,0 +1,4225 @@
+---
+title: "25072026_plots_review"
+output: html_document
+date: "2026-07-25"
+---
+
+
+
+```{r, include=FALSE, echo = FALSE}
+
+
+# all packages that have to been loaded 
+library(ggplot2)
+library(readxl)
+library(dplyr)
+library(openxlsx)
+library(quantreg)
+library(Matrix)
+library(emmeans)
+library(tidyr)
+library(glmnet)
+library(pROC)
+library(purrr) 
+library(scales)
+library(grid)  
+library(lubridate)
+library(broom)
+library(stringr)
+library(rstatix)
+library(ggsignif)
+library(ggnewscale)
+library(car)
+library(svglite)
+```
+
+
+#** Loading of data ** 
+
+
+```{r, echo = FALSE, include = FALSE}
+
+#pathways and data import
+getwd() #use import dataset 
+excel_file <- "/Users/bmorin/Documents/Docs_PhD/Documents/R/19072024_SA_SE_E_100x_counting.xlsx"
+data_single_100x <- read_excel(excel_file)
+
+
+excel_file_40x <- "/Users/bmorin/Documents/Docs_PhD/Documents/R/07112024_40X_SA_SE_E.xlsx"
+data_single_40x <- read_excel(excel_file_40x)
+
+timeline_file <- "/Users/bmorin/Documents/Docs_PhD/Documents/R/08112024_timelines.xlsx"
+data_timeline <- read_excel(timeline_file, col_types = c("text", "text", "date", "date", "numeric", "date", "numeric", "date", "numeric", "date", "numeric", "date", "numeric", "date", "date","date","date","date","date", "text", "text", "text", "text", "text", "text", "text", "text", "text", "text", "text", "text", "date", "date", "date", "date"))
+
+####### filter data ######
+
+#filter for SA only 
+SA_data_100x <- data_single_100x %>%
+  filter(Pathogen %in% c("S. aureus"))
+
+SA_data_40x <- data_single_40x %>%
+  filter(Pathogen %in% c("S. aureus"))
+
+excel_file_histology <- "/Users/bmorin/Documents/Docs_PhD/Documents/R/31072026_histology_classification.xlsx"
+
+```
+
+
+```{r, echo = FALSE}
+
+#filter for SA only of P1-P14 and First and Second Surgery only 
+
+SA_data_first_plot <- data_single_100x %>%
+  filter(Pathogen == "S. aureus" & 
+         cohort %in% paste0("1"))
+
+SA_data_first_plot2 <- SA_data_first_plot %>%
+  filter(Patient != "Pi")  # Exclude patient "Pi" in a separate step
+
+
+
+# Calculate the percentage of DAPI+ bacteria within each patient, grouped by antibiotic status and niche
+percentage_data_DAPI_pos_SA <- SA_data_first_plot %>%
+  group_by(Patient, Tissue, Surgery, Antibiotics, Antibiotic_days, Days_since_first, Amount_per_mm3, cohort2, outcome, start_symptoms, after_before, Growth_general, Growth_diagnostics, CRP, Lk, Ratio, CD45_per_mm3) %>%
+  summarize(Total = sum(Number),  # Total bacteria for each patient and niche
+            Total_unclear = sum(unclear),  # Sum of unclear bacteria
+            DAPI_pos_total = sum(DAPI_pos)) %>%
+  mutate(Actual_total = Total - Total_unclear,  # Subtract unclear bacteria
+         Percentage_DAPI_pos = 100 * DAPI_pos_total / Actual_total)
+
+
+#2nd add normalise to DAPI + bacteria /mm3 only 
+
+percentage_data_DAPI_pos_SA <- percentage_data_DAPI_pos_SA %>%
+  mutate(
+    total_DAPI_positive_amount = (Percentage_DAPI_pos / 100) * Amount_per_mm3
+  )
+
+
+
+
+
+# Step 1: Calculate the average amount per patient and surgery grouping
+average_data_amount <- percentage_data_DAPI_pos_SA %>%
+  # Group surgeries as "First" vs. "Second" (exclude "Third")
+  filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")) %>%  # Exclude other surgeries
+  group_by(Patient, Tissue, Surgery, Antibiotics, Antibiotic_days, Days_since_first, Percentage_DAPI_pos, Growth_general) %>%
+  summarise(average_amount = mean(total_DAPI_positive_amount, na.rm = TRUE), .groups = 'drop')
+
+
+
+
+
+####### with days since first on x axis ########
+
+# Your breaks
+x_breaks <- c(0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 200, 300, 400, 500, 600)
+
+# Create the piecewise linear transformation functions
+
+# Forward transform: from original to stretched scale
+forward_trans <- function(x) {
+  # Find which interval x is in
+  intervals <- findInterval(x, x_breaks, rightmost.closed = TRUE)
+  # Handle values outside range
+  intervals[x < x_breaks[1]] <- 1
+  intervals[x > x_breaks[length(x_breaks)]] <- length(x_breaks) - 1
+
+  # Length of each original interval
+  interval_lengths <- diff(x_breaks)
+
+  # Number of intervals
+  n_intervals <- length(interval_lengths)
+
+  # Each interval maps to length 1 on transformed scale
+  # So new x is: number of intervals before + relative position inside interval
+
+  result <- intervals - 1 + (x - x_breaks[intervals]) / interval_lengths[intervals]
+
+  return(result)
+}
+
+# Inverse transform: from stretched scale back to original scale
+inverse_trans <- function(x) {
+  # Find which interval x is in
+  intervals <- floor(x) + 1
+  # Handle boundaries
+  intervals[intervals < 1] <- 1
+  intervals[intervals > length(x_breaks) - 1] <- length(x_breaks) - 1
+
+  # Length of each original interval
+  interval_lengths <- diff(x_breaks)
+
+  # fractional position within interval
+  frac <- x - floor(x)
+
+  result <- x_breaks[intervals] + frac * interval_lengths[intervals]
+
+  return(result)
+}
+
+# Create the transformation object
+custom_trans <- trans_new(
+  name = "custom_piecewise_linear",
+  transform = forward_trans,
+  inverse = inverse_trans,
+  breaks = function(x) x_breaks,
+  format = function(x) as.character(x_breaks)
+)
+
+
+plot_DAPI_comparison_amount <- ggplot() +
+  
+  geom_smooth(data = average_data_amount,
+              aes(x = Days_since_first, y = average_amount),
+              method = "gam",
+              formula = y ~ s(x, bs = "cs"),
+              se = TRUE,
+              color = "brown4") +
+  
+  # Base points and lines for all patients
+  geom_point(data = average_data_amount, 
+             aes(x = Days_since_first, y = average_amount, 
+                 fill = Growth_general),  
+             size = 5, alpha = 0.7, shape = 21, color = "black") +
+  
+  geom_line(data = average_data_amount %>% 
+              filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")), 
+            aes(x = Days_since_first, 
+                y = average_amount, 
+                group = interaction(Patient, Tissue)),  
+            linetype = "dotted", size = 0.5, alpha = 0.7, color = "black") +
+  
+    # Highlight Patient Pi: thicker lines, black color, dotted
+  geom_line(data = average_data_amount %>% filter(Patient == "Pi"),
+            aes(x = Days_since_first, y = average_amount, group = interaction(Patient, Tissue)),
+            linetype = "dotted",
+            size = 1.2,
+            color = "black",
+            alpha = 1) +
+  
+  geom_point(data = average_data_amount %>% filter(Patient == "Pi"),
+             aes(x = Days_since_first, y = average_amount, fill = Growth_general),
+             shape = 21,
+             color = "black",
+             size = 8,
+             stroke = 1.3,
+             alpha = 1) +
+  
+  scale_fill_manual(values = c("yes" = "orange", "no" = "darkslategray")) +
+  
+  scale_y_log10(limits = c(10, 1e7)) +
+  
+  scale_x_continuous(
+    limits = c(0, 620),
+    breaks = x_breaks,
+    trans = custom_trans
+  ) +
+  
+  labs(
+    title = "DNA+ S. aureus / mm³ by time",
+    x = "Time [Days]",
+    y = "DNA+ S. aureus / mm³ (log)"
+  ) +
+  
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),  
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",
+    plot.background = element_rect(color = NA, fill = "white")
+  )
+
+print(plot_DAPI_comparison_amount)
+
+ggsave("plot_DAPI_comparison_median.svg", plot = plot_DAPI_comparison_amount, device = "svg", width = 7, height = 5)
+
+summary_second_followup <- average_data_amount %>%
+  filter(Surgery %in% c("Second", "Third", "Fourth", "Fifth")) %>%  # include second + follow-ups
+  mutate(Surgery_group = ifelse(Surgery == "Second", "Second", "Follow-up")) %>%
+  group_by(Surgery_group) %>%
+  summarise(
+    Median = median(Days_since_first, na.rm = TRUE),
+    Q1 = quantile(Days_since_first, 0.25, na.rm = TRUE),
+    Q3 = quantile(Days_since_first, 0.75, na.rm = TRUE),
+    Min = min(Days_since_first, na.rm = TRUE),
+    Max = max(Days_since_first, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+print(summary_second_followup)
+
+```
+
+
+
+#** with CD45/per mm on y axis 
+```{r, echo = FALSE}
+
+average_data_CD45 <- percentage_data_DAPI_pos_SA %>%
+  filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")) %>%
+  group_by(
+    Patient, Tissue, Surgery,
+    Antibiotics, Antibiotic_days,
+    Days_since_first,
+    Growth_general
+  ) %>%
+  summarise(
+    average_CD45 = mean(CD45_per_mm3, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+plot_CD45 <- ggplot() +
+  geom_point(
+    data = average_data_CD45,
+    aes(
+      x = Days_since_first,
+      y = average_CD45,
+      fill = Growth_general
+    ),
+    size = 5,
+    alpha = 0.7,
+    shape = 21,
+    color = "black"
+  ) +
+
+  geom_line(
+    data = average_data_CD45,
+    aes(
+      x = Days_since_first,
+      y = average_CD45,
+      group = interaction(Patient, Tissue)
+    ),
+    linetype = "dotted",
+    size = 0.5,
+    alpha = 0.7,
+    color = "black"
+  ) +
+  scale_fill_manual(values = c("yes" = "orange", "no" = "darkslategray")) +
+
+  scale_y_log10() +
+
+  scale_x_continuous(
+    limits = c(0, 620),
+    breaks = x_breaks,
+    trans = custom_trans
+  ) +
+
+  labs(
+    title = "CD45+ cells / mm³ by time",
+    x = "Time [Days]",
+    y = expression(CD45^"+ cells / mm"^3)
+  ) +
+
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",
+    plot.background = element_rect(fill = "white")
+  )
+
+print(plot_CD45)
+
+
+
+
+
+```
+
+
+#** with CRP **
+
+```{r, echo = FALSE}
+
+
+average_data_CRP <- percentage_data_DAPI_pos_SA %>%
+  filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")) %>%
+  group_by(Patient, Surgery) %>%
+  summarise(
+    Days_since_first = first(Days_since_first),
+    Growth_general = first(Growth_general),
+    average_CRP = first(CRP),
+    .groups = "drop"
+  )
+
+plot_CRP <- ggplot() +
+  geom_point(
+    data = average_data_CRP,
+    aes(
+      x = Days_since_first,
+      y = average_CRP,
+      fill = Growth_general
+    ),
+    size = 5,
+    alpha = 0.7,
+    shape = 21,
+    color = "black"
+  ) +
+
+  geom_line(
+    data = average_data_CRP,
+    aes(
+      x = Days_since_first,
+      y = average_CRP,
+      group = interaction(Patient)
+    ),
+    linetype = "dotted",
+    size = 0.5,
+    alpha = 0.7,
+    color = "black"
+  ) +
+
+  scale_fill_manual(values = c("yes" = "orange", "no" = "darkslategray")) +
+
+  scale_y_log10() +
+
+  scale_x_continuous(
+    limits = c(0, 620),
+    breaks = x_breaks,
+    trans = custom_trans
+  ) +
+
+  labs(
+    title = "CRP by time",
+    x = "Time [Days]",
+    y = "CRP (mg/L)"
+  ) +
+
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",
+    plot.background = element_rect(fill = "white")
+  )
+
+print(plot_CRP)
+
+```
+
+
+#** same with Lk ** 
+
+```{r, echo = FALSE}
+
+
+average_data_Lk <- percentage_data_DAPI_pos_SA %>%
+  filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")) %>%
+  group_by(Patient, Surgery) %>%
+  summarise(
+    Days_since_first = first(Days_since_first),
+    Growth_general = first(Growth_general),
+    average_Lk = first(Lk),
+    .groups = "drop"
+  )
+
+
+plot_Lk <- ggplot() +
+  geom_point(
+    data = average_data_Lk,
+    aes(
+      x = Days_since_first,
+      y = average_Lk,
+      fill = Growth_general
+    ),
+    size = 5,
+    alpha = 0.7,
+    shape = 21,
+    color = "black"
+  ) +
+
+  geom_line(
+    data = average_data_Lk,
+    aes(
+      x = Days_since_first,
+      y = average_Lk,
+      group = Patient
+    ),
+    linetype = "dotted",
+    size = 0.5,
+    alpha = 0.7,
+    color = "black"
+  ) +
+
+  scale_fill_manual(values = c("yes" = "orange", "no" = "darkslategray")) +
+
+  scale_y_log10() +
+
+  scale_x_continuous(
+    limits = c(0, 620),
+    breaks = x_breaks,
+    trans = custom_trans
+  ) +
+
+  labs(
+    title = "Leukocytes by time",
+    x = "Time [Days]",
+    y = expression("Leukocytes (×10"^9*"/L)")
+  ) +
+
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",
+    plot.background = element_rect(fill = "white")
+  )
+
+print(plot_Lk)
+
+
+
+
+```
+
+
+
+
+#** Clinical symptoms vs Amount of DNA+ 
+#** DNA+ S. aureus vs clinical symptoms **
+```{r, echo = FALSE}
+
+#filter for SA only of P1-P14 and First and Second Surgery only 
+
+SA_data_first_plot <- data_single_100x %>%
+  filter(Pathogen == "S. aureus" & 
+         cohort %in% paste0("1"))
+
+# Calculate the percentage of DAPI+ bacteria within each patient, grouped by antibiotic status and niche
+percentage_data_DAPI_pos_SA <- SA_data_first_plot %>%
+  group_by(Patient, Tissue, Surgery, Antibiotics, Antibiotic_days, Days_since_first, Amount_per_mm3, cohort2, outcome, start_symptoms, after_before, Growth_general, Growth_diagnostics, CRP, Lk, Ratio, CD45_per_mm3) %>%
+  summarize(Total = sum(Number),  # Total bacteria for each patient and niche
+            Total_unclear = sum(unclear),  # Sum of unclear bacteria
+            DAPI_pos_total = sum(DAPI_pos)) %>%
+  mutate(Actual_total = Total - Total_unclear,  # Subtract unclear bacteria
+         Percentage_DAPI_pos = 100 * DAPI_pos_total / Actual_total)
+
+
+#2nd add normalise to DAPI + bacteria /mm3 only 
+
+percentage_data_DAPI_pos_SA <- percentage_data_DAPI_pos_SA %>%
+  mutate(
+    total_DAPI_positive_amount = (Percentage_DAPI_pos / 100) * Amount_per_mm3
+  )
+
+
+# Step 1: Calculate the average amount per patient and surgery grouping
+average_data_amount <- percentage_data_DAPI_pos_SA %>%
+  # Group surgeries as "First" vs. "Second" (exclude "Third")
+  filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")) %>%  # Exclude other surgeries
+  group_by(Patient, Tissue, Surgery, Antibiotics, Antibiotic_days, cohort2, Days_since_first, Percentage_DAPI_pos, Growth_general, Growth_diagnostics) %>%
+  summarise(average_amount = mean(total_DAPI_positive_amount, na.rm = TRUE), .groups = 'drop')
+
+
+# Step 1: Create a new variable to split "persistent" into two groups
+average_data_amount <- average_data_amount %>%
+  mutate(
+    cohort2_split = case_when(
+      cohort2 == "persistent" & Growth_diagnostics == "none" ~ "Persistent - Growth",
+      cohort2 == "persistent" & Growth_diagnostics != "none" ~ "Persistent + Growth",
+      TRUE ~ cohort2  # Keep other groups as they are
+    )
+  )
+
+
+# Step 2: Create the plot using the new variable
+plot_DAPI_comparison_amount <- ggplot() +
+  
+  # Points for average DAPI+ amounts, colored based on cohort2_split
+  geom_point(data = average_data_amount, 
+             aes(x = Antibiotic_days, y = average_amount, fill = cohort2_split),  # Map 'cohort2_split' to the fill color
+             size = 5, alpha = 0.8, shape = 21, color = "black") +
+  
+  # Dotted lines connecting points for consecutive surgeries (First to Second, etc.)
+  geom_line(data = average_data_amount %>% 
+              filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")), 
+            aes(x = Antibiotic_days, 
+                y = average_amount, 
+                group = interaction(Patient, Tissue)),  # Group by Patient and Tissue
+            linetype = "dotted", size = 0.5, alpha = 0.7) +
+  
+  # Ensure x-axis and y-axis limits are appropriate
+  scale_x_continuous() +  
+  scale_y_log10(limits = c(1, 10000000)) + 
+  scale_fill_manual(values = c(
+    "completed" = "navyblue", 
+    "Persistent + Growth" = "orange2", 
+    "Persistent - Growth" = "darkslategray",
+    "First" = "gray"
+  )) +  # Define custom colors for cohort2_split
+  
+  labs(
+    title = "DAPI+ SA / mm3 by Duration",
+    x = "Days of antibiotic therapy",
+    y = "DAPI+ amount / mm3 (log)"
+  ) +
+  
+  # Theme adjustments
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),  
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 1),
+    legend.position = "right",
+    legend.box.margin = margin(0, 20, 0, 0),
+    plot.background = element_rect(color = NA, fill = "white")
+  )
+
+# Step 3: Print the plot
+print(plot_DAPI_comparison_amount)
+
+
+##### same plot but with days_since_first on x axis ######
+
+plot_DAPI_comparison_amount_cohort2 <- ggplot() +
+  
+  # Smooth curve
+  geom_smooth(
+    data = average_data_amount,
+    aes(x = Days_since_first, y = average_amount),
+    method = "gam",
+    formula = y ~ s(x, bs = "cs"),
+    se = TRUE,
+    color = "brown4"
+  ) +
+  
+  # Base points
+  geom_point(
+    data = average_data_amount,
+    aes(
+      x = Days_since_first,
+      y = average_amount,
+      fill = cohort2_split
+    ),
+    size = 5,
+    alpha = 0.7,
+    shape = 21,
+    color = "black"
+  ) +
+  
+  # Base connecting lines
+  geom_line(
+    data = average_data_amount %>%
+      filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")),
+    aes(
+      x = Days_since_first,
+      y = average_amount,
+      group = interaction(Patient, Tissue)
+    ),
+    linetype = "dotted",
+    size = 0.5,
+    alpha = 0.7,
+    color = "black"
+  ) +
+  
+  # Highlight Patient Pi
+  geom_line(
+    data = average_data_amount %>% filter(Patient == "Pi"),
+    aes(
+      x = Days_since_first,
+      y = average_amount,
+      group = interaction(Patient, Tissue)
+    ),
+    linetype = "dotted",
+    size = 1.2,
+    color = "black",
+    alpha = 1
+  ) +
+  
+  geom_point(
+    data = average_data_amount %>% filter(Patient == "Pi"),
+    aes(
+      x = Days_since_first,
+      y = average_amount,
+      fill = cohort2_split
+    ),
+    shape = 21,
+    color = "black",
+    size = 6,
+    stroke = 1.3,
+    alpha = 1
+  ) +
+  
+  # Cohort colors
+  scale_fill_manual(
+    values = c(
+      "completed" = "navyblue",
+      "Persistent + Growth" = "orange2",
+      "Persistent - Growth" = "darkslategray",
+      "First" = "gray"
+    )
+  ) +
+  
+  scale_y_log10(limits = c(10, 1e7)) +
+  
+  scale_x_continuous(
+    limits = c(0, 620),
+    breaks = x_breaks,
+    trans = custom_trans
+  ) +
+  
+  labs(
+    title = "DNA+ S. aureus / mm³ by time",
+    x = "Time [Days]",
+    y = "DNA+ S. aureus / mm³ (log)"
+  ) +
+  
+  theme_minimal() +
+theme(
+  axis.text.x = element_text(angle = 45, hjust = 1),
+  plot.title = element_text(margin = margin(b = 20)),
+  panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+  legend.position = "none",
+  plot.background = element_rect(color = NA, fill = "white")
+)
+
+print(plot_DAPI_comparison_amount_cohort2)
+
+ggsave(
+  "plot_DAPI_comparison_antibiotics.svg",
+  plot = plot_DAPI_comparison_amount_cohort2,
+  device = "svg",
+  width = 7,
+  height = 5
+)
+
+setwd("/Users/bmorin/documents")
+getwd()
+##same plot with discrete x axis ###
+
+# Step 2: Create the boxplot with jittered points
+plot_data_amount <- ggplot() +
+  # Boxplot layer
+  geom_boxplot(data = average_data_amount, 
+               aes(x = cohort2_split, y = average_amount, fill = cohort2_split),  # Map cohort2 to fill color
+               alpha = 0.5, outlier.shape = NA,  # Make the boxplot slightly transparent, hide outliers
+               color = "black") +  # Border color for the boxplots
+  
+  # Jittered points layer
+  geom_point(data = average_data_amount, 
+             aes(x = cohort2_split, y = average_amount, fill = cohort2_split),  # Map cohort2 to fill color
+             size = 3, alpha = 0.8, shape = 21, color = "black", 
+             position = position_jitter(width = 0.1)) +  # Add horizontal jitter for better spacing
+  
+  # Scales and labels
+  scale_x_discrete(limits = c("First", "Persistent + Growth", "Persistent - Growth", "completed")) +  # Adjust x-axis labels and order
+  scale_y_log10(limits = c(10, 100000000)) +  # Log scale for y-axis
+  scale_fill_manual(values = c(
+    "First" = "gray", 
+    "Persistent + Growth" = "orange2", 
+    "Persistent - Growth" = "darkslategray",
+    "completed" = "navyblue"
+  )) +  # Define custom colors for each cohort2 category
+  
+  labs(
+    title = "Amount per mm3 by Clnical assessment",
+    x = "Clinical Assessment",
+    y = "DNA+ S. aureus / mm³ (log)"
+  ) +
+  
+  # Customize the theme
+  theme_minimal() +
+theme(
+  axis.text.x = element_text(angle = 45, hjust = 1),  
+  plot.title = element_text(margin = margin(b = 20)),
+  panel.border = element_rect(color = "black", fill = NA, size = 1),
+  legend.position = "none",
+  legend.box.margin = margin(0, 20, 0, 0),
+  plot.background = element_rect(color = NA, fill = "white"),
+  aspect.ratio = 0.9
+)
+
+# Step 3: Print the plot
+print(plot_data_amount)
+
+
+ggsave(
+  "plot_DAPI_comparison_antibiotics.svg",
+  plot = plot_data_amount,
+  device = svglite::svglite,
+  width = 7,
+  height = 5,
+  units = "in",
+  bg = "white"
+)
+
+
+
+##summary table 
+
+# Create a summary table with median and quartiles
+summary_table <- average_data_amount %>%
+  group_by(cohort2_split) %>%  # Group by cohort2
+  summarise(
+    Median = median(average_amount, na.rm = TRUE),
+    Q1 = quantile(average_amount, 0.25, na.rm = TRUE),  # 1st quartile (25th percentile)
+    Q3 = quantile(average_amount, 0.75, na.rm = TRUE)   # 3rd quartile (75th percentile)
+  )
+
+# Print the summary table
+print(summary_table)
+
+####stats ####
+
+
+# Add a log-transformed column for the average amount
+average_data_amount <- average_data_amount %>%
+  mutate(log_average_amount = log10(average_amount))
+
+# Perform pairwise Mann-Whitney U tests on the log-transformed data
+mann_whitney_results_log <- pairwise.wilcox.test(
+  average_data_amount$log_average_amount,  # Log-transformed variable to test
+  average_data_amount$cohort2_split,            # Grouping variable
+  p.adjust.method = "bonferroni"          # Adjust p-values for multiple comparisons
+)
+
+# Print the results
+print(mann_whitney_results_log)
+
+#### perform linear model with adjusting for time #####
+
+lm_model <- lm(
+  log_average_amount ~ cohort2_split + Days_since_first,
+  data = average_data_amount
+)
+
+summary(lm_model)
+anova(lm_model)
+
+install.packages("emmeans")  # only if not installed
+library(emmeans)
+
+# Using the linear model you already fit
+lm_model <- lm(log_average_amount ~ cohort2_split + Days_since_first, data = average_data_amount)
+
+# Estimated marginal means for cohort2_split
+emm <- emmeans(lm_model, ~ cohort2_split)
+emm
+
+pairs(emm, adjust = "bonferroni")
+
+anova(lm_model)
+
+
+##summary and stats with antibiotic duration #####
+
+# Create a summary table with median and quartiles
+summary_table <- average_data_amount %>%
+  group_by(cohort2_split) %>%  # Group by cohort2
+  summarise(
+    Median = median(Antibiotic_days, na.rm = TRUE),
+    Q1 = quantile(Antibiotic_days, 0.25, na.rm = TRUE),  # 1st quartile (25th percentile)
+    Q3 = quantile(Antibiotic_days, 0.75, na.rm = TRUE)   # 3rd quartile (75th percentile)
+  )
+
+# Print the summary table
+print(summary_table)
+
+####stats ####
+
+
+# Perform pairwise Mann-Whitney U tests on the log-transformed data
+mann_whitney_results_log <- pairwise.wilcox.test(
+  average_data_amount$Antibiotic_days,  # Log-transformed variable to test
+  average_data_amount$cohort2_split,            # Grouping variable
+  p.adjust.method = "bonferroni"          # Adjust p-values for multiple comparisons
+)
+
+# Print the results
+print(mann_whitney_results_log)
+
+
+
+
+```
+#** 2nd surgery only **
+```{r, echo = FALSE}
+
+#filter for SA only of P1-P14 and First and Second Surgery only 
+
+SA_data_first_plot <- data_single_100x %>%
+  filter(Pathogen == "S. aureus" & 
+         cohort %in% paste0("1"))
+
+# Calculate the percentage of DAPI+ bacteria within each patient, grouped by antibiotic status and niche
+percentage_data_DAPI_pos_SA <- SA_data_first_plot %>%
+  group_by(Patient, Tissue, Surgery, Antibiotics, Antibiotic_days, Days_since_first, Amount_per_mm3, cohort2, outcome, start_symptoms, after_before, Growth_general, Growth_diagnostics, CRP, Lk, Ratio, CD45_per_mm3) %>%
+  summarize(Total = sum(Number),  # Total bacteria for each patient and niche
+            Total_unclear = sum(unclear),  # Sum of unclear bacteria
+            DAPI_pos_total = sum(DAPI_pos)) %>%
+  mutate(Actual_total = Total - Total_unclear,  # Subtract unclear bacteria
+         Percentage_DAPI_pos = 100 * DAPI_pos_total / Actual_total)
+
+
+#2nd add normalise to DAPI + bacteria /mm3 only 
+
+percentage_data_DAPI_pos_SA <- percentage_data_DAPI_pos_SA %>%
+  mutate(
+    total_DAPI_positive_amount = (Percentage_DAPI_pos / 100) * Amount_per_mm3
+  )
+
+
+# Step 1: Calculate the average amount per patient and surgery grouping
+average_data_amount <- percentage_data_DAPI_pos_SA %>%
+  # Group surgeries as "First" vs. "Second" (exclude "Third")
+  filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")) %>%  # Exclude other surgeries
+  group_by(Patient, Tissue, Surgery, Antibiotics, Antibiotic_days, cohort2, Days_since_first, Percentage_DAPI_pos, Growth_general, Growth_diagnostics) %>%
+  summarise(average_amount = mean(total_DAPI_positive_amount, na.rm = TRUE), .groups = 'drop')
+
+
+# Step 1: Create a new variable to split "persistent" into two groups
+average_data_amount <- average_data_amount %>%
+  mutate(
+    cohort2_split = case_when(
+      cohort2 == "persistent" & Growth_diagnostics == "none" ~ "Persistent - Growth",
+      cohort2 == "persistent" & Growth_diagnostics != "none" ~ "Persistent + Growth",
+      TRUE ~ cohort2  # Keep other groups as they are
+    )
+  )
+
+
+############################################################
+##### SECOND SURGERY – FIGURE ONLY #########################
+############################################################
+
+average_data_amount_first_second <- average_data_amount %>%
+  filter(
+    Surgery %in% c("First", "Second")
+  ) %>%
+  mutate(
+    figure_group = case_when(
+      Surgery == "First" ~ "First",
+      Surgery == "Second" & cohort2_split == "Persistent + Growth" ~
+        "Persistent + Growth",
+      Surgery == "Second" & cohort2_split == "Persistent - Growth" ~
+        "Persistent - Growth",
+      Surgery == "Second" & cohort2_split == "completed" ~
+        "completed",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(figure_group)) %>%
+  mutate(
+    figure_group = factor(
+      figure_group,
+      levels = c(
+        "First",
+        "Persistent + Growth",
+        "Persistent - Growth",
+        "completed"
+      )
+    )
+  )
+
+
+############################################################
+##### CHECK GROUPS #########################################
+############################################################
+
+table(average_data_amount_first_second$figure_group)
+
+
+############################################################
+##### PLOT #################################################
+############################################################
+
+plot_data_amount_first_second <- ggplot(
+  average_data_amount_first_second,
+  aes(
+    x = figure_group,
+    y = average_amount,
+    fill = figure_group
+  )
+) +
+
+  geom_boxplot(
+    alpha = 0.5,
+    outlier.shape = NA,
+    color = "black"
+  ) +
+
+  geom_point(
+    size = 3,
+    alpha = 0.8,
+    shape = 21,
+    color = "black",
+    position = position_jitter(width = 0.1)
+  ) +
+
+  scale_x_discrete(
+    limits = c(
+      "First",
+      "Persistent + Growth",
+      "Persistent - Growth",
+      "completed"
+    ),
+    drop = FALSE
+  ) +
+
+  scale_y_log10(
+    limits = c(10, 100000000)
+  ) +
+
+  scale_fill_manual(
+    values = c(
+      "completed" = "navyblue",
+      "Persistent + Growth" = "orange2",
+      "Persistent - Growth" = "darkslategray",
+      "First" = "gray"
+    ),
+    drop = FALSE
+  ) +
+
+  labs(
+    title = "DNA+ S. aureus / mm³",
+    x = "Clinical Assessment",
+    y = "DNA+ S. aureus / mm³ (log)"
+  ) +
+
+  theme_minimal() +
+
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    ),
+    plot.title = element_text(
+      margin = margin(b = 20)
+    ),
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      size = 1
+    ),
+    legend.position = "none",
+    plot.background = element_rect(
+      color = NA,
+      fill = "white"
+    ),
+    aspect.ratio = 0.9
+  )
+
+print(plot_data_amount_first_second)
+
+
+############################################################
+##### SAVE FIGURE ##########################################
+############################################################
+
+ggsave(
+  "plot_DAPI_first_second_surgery.svg",
+  plot = plot_data_amount_first_second,
+  device = svglite::svglite,
+  width = 7,
+  height = 5,
+  units = "in",
+  bg = "white"
+)
+
+############################################################
+##### STATISTICAL ANALYSIS – ALL FOUR GROUPS ###############
+############################################################
+
+# Use the same data as for the figure
+stat_data_amount <- average_data_amount_first_second %>%
+  filter(
+    !is.na(average_amount),
+    average_amount > 0
+  ) %>%
+  mutate(
+    figure_group = factor(
+      figure_group,
+      levels = c(
+        "First",
+        "Persistent + Growth",
+        "Persistent - Growth",
+        "completed"
+      )
+    ),
+    
+    # Log transformation
+    log_average_amount = log10(average_amount)
+  )
+
+
+############################################################
+##### 1. Summary statistics ################################
+############################################################
+
+summary_amount_all_groups <- stat_data_amount %>%
+  group_by(figure_group) %>%
+  summarise(
+    n = n(),
+    n_patients = n_distinct(Patient),
+    median = median(average_amount, na.rm = TRUE),
+    Q1 = quantile(average_amount, 0.25, na.rm = TRUE),
+    Q3 = quantile(average_amount, 0.75, na.rm = TRUE),
+    IQR = IQR(average_amount, na.rm = TRUE),
+    mean = mean(average_amount, na.rm = TRUE),
+    SD = sd(average_amount, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+print(summary_amount_all_groups)
+
+
+############################################################
+##### 2. Median [IQR] table ################################
+############################################################
+
+summary_amount_median_IQR <- stat_data_amount %>%
+  group_by(figure_group) %>%
+  summarise(
+    n = n(),
+    n_patients = n_distinct(Patient),
+    median_IQR = paste0(
+      round(median(average_amount, na.rm = TRUE), 0),
+      " [",
+      round(quantile(average_amount, 0.25, na.rm = TRUE), 0),
+      "–",
+      round(quantile(average_amount, 0.75, na.rm = TRUE), 0),
+      "]"
+    ),
+    .groups = "drop"
+  )
+
+print(summary_amount_median_IQR)
+
+
+############################################################
+##### 3. Pairwise Mann–Whitney U tests #####################
+############################################################
+
+mann_whitney_all <- pairwise.wilcox.test(
+  x = stat_data_amount$log_average_amount,
+  g = stat_data_amount$figure_group,
+  p.adjust.method = "bonferroni",
+  exact = FALSE
+)
+
+print(mann_whitney_all)
+
+
+############################################################
+##### 4. Extract pairwise results into a table #############
+############################################################
+
+mann_whitney_all_table <- as.data.frame(
+  mann_whitney_all$p.value
+)
+
+print(mann_whitney_all_table)
+
+############################################################
+##### 5. Publication-friendly pairwise table ###############
+############################################################
+
+library(rstatix)
+
+pairwise_wilcox_table <- stat_data_amount %>%
+  pairwise_wilcox_test(
+    log_average_amount ~ figure_group,
+    p.adjust.method = "bonferroni",
+    exact = FALSE
+  )
+
+print(pairwise_wilcox_table)
+
+############################################################
+##### LINEAR MODEL – FOUR GROUPS, ADJUSTED FOR TIME #########
+############################################################
+
+# Prepare data
+lm_data_amount <- average_data_amount_first_second %>%
+  filter(
+    !is.na(average_amount),
+    average_amount > 0,
+    !is.na(Days_since_first)
+  ) %>%
+  mutate(
+    log_average_amount = log10(average_amount),
+    figure_group = factor(
+      figure_group,
+      levels = c(
+        "First",
+        "Persistent + Growth",
+        "Persistent - Growth",
+        "completed"
+      )
+    )
+  )
+
+
+############################################################
+##### 1. Linear model #######################################
+############################################################
+
+lm_model_amount <- lm(
+  log_average_amount ~ figure_group + Days_since_first,
+  data = lm_data_amount
+)
+
+summary(lm_model_amount)
+
+
+############################################################
+##### 2. Overall ANOVA ######################################
+############################################################
+
+anova(lm_model_amount)
+
+
+############################################################
+##### 3. Estimated marginal means ##########################
+############################################################
+
+library(emmeans)
+
+emm_amount <- emmeans(
+  lm_model_amount,
+  ~ figure_group
+)
+
+emm_amount
+
+
+############################################################
+##### 4. Pairwise comparisons ##############################
+############################################################
+
+pairs_amount <- pairs(
+  emm_amount,
+  adjust = "bonferroni"
+)
+
+pairs_amount
+
+
+############################################################
+##### 5. Confidence intervals ##############################
+############################################################
+
+confint(emm_amount)
+
+confint(pairs_amount)
+
+```
+
+
+#** Klink vs CD45 amount 
+```{r, echo = FALSE}
+
+average_data_CD45 <- percentage_data_DAPI_pos_SA %>%
+  filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")) %>%
+  group_by(
+    Patient, Tissue, Surgery, Antibiotics, Antibiotic_days,
+    cohort2, Days_since_first, Percentage_DAPI_pos,
+    Growth_general, Growth_diagnostics
+  ) %>%
+  summarise(
+    average_amount = mean(CD45_per_mm3, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+average_data_CD45 <- average_data_CD45 %>%
+  mutate(
+    cohort2_split = case_when(
+      cohort2 == "persistent" & Growth_diagnostics == "none" ~ "Persistent - Growth",
+      cohort2 == "persistent" & Growth_diagnostics != "none" ~ "Persistent + Growth",
+      TRUE ~ cohort2
+    )
+  )
+
+average_data_CD45 <- average_data_CD45 %>%
+  mutate(
+    cohort2_split = factor(
+      cohort2_split,
+      levels = c(
+        "First",
+        "Persistent + Growth",
+        "Persistent - Growth",
+        "completed",
+        NA
+      )
+    )
+  )
+
+# Step 2: Create the boxplot with jittered points
+plot_CD45_box <- ggplot() +
+  # Boxplot layer
+  geom_boxplot(
+    data = average_data_CD45,
+    aes(x = cohort2_split, y = average_amount, fill = cohort2_split),
+    alpha = 0.5,
+    outlier.shape = NA,
+    color = "black"
+  ) +
+
+  # Jittered points layer
+  geom_point(
+    data = average_data_CD45,
+    aes(x = cohort2_split, y = average_amount, fill = cohort2_split),
+    size = 3,
+    alpha = 0.8,
+    shape = 21,
+    color = "black",
+    position = position_jitter(width = 0.1)
+  ) +
+
+  # Scales and labels
+  scale_x_discrete(
+    limits = c("First", "Persistent + Growth", "Persistent - Growth", "completed")
+  ) +
+
+  scale_y_log10(limits = c(5000, 5000000)) +
+
+  scale_fill_manual(values = c(
+    "First" = "gray",
+    "Persistent + Growth" = "orange2",
+    "Persistent - Growth" = "lightpink",
+    "completed" = "navyblue"
+  )) +
+
+  labs(
+    title = "CD45+ cells/mm³ by Clinical assessment",
+    x = "Clinical Assessment",
+    y = expression(CD45^"+ cells/mm"^3*" [log scale]")
+  ) +
+
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 1),
+    legend.position = "none",
+    legend.box.margin = margin(0, 20, 0, 0),
+    plot.background = element_rect(color = NA, fill = "white"),
+    aspect.ratio = 0.9
+  )
+
+print(plot_CD45_box)
+
+
+ggsave(
+  "plot_DAPI_comparison_antibiotics.svg",
+  plot = plot_CD45_box,
+  device = "svg",
+  width = 7,
+  height = 5
+)
+
+
+summary_table_CD45 <- average_data_CD45 %>%
+  group_by(cohort2_split) %>%
+  summarise(
+    Median = median(average_amount, na.rm = TRUE),
+    Q1 = quantile(average_amount, 0.25, na.rm = TRUE),
+    Q3 = quantile(average_amount, 0.75, na.rm = TRUE)
+  )
+
+print(summary_table_CD45)
+
+average_data_CD45 <- average_data_CD45 %>%
+  mutate(log_average_amount = log10(average_amount))
+
+pairwise.wilcox.test(
+  average_data_CD45$log_average_amount,
+  average_data_CD45$cohort2_split,
+  p.adjust.method = "bonferroni"
+)
+
+lm_CD45 <- lm(
+  log_average_amount ~ cohort2_split + Days_since_first,
+  data = average_data_CD45
+)
+
+summary(lm_CD45)
+anova(lm_CD45)
+
+library(emmeans)
+pairs(emmeans(lm_CD45, ~ cohort2_split), adjust = "bonferroni")
+
+
+```
+
+#** Klinik vs CRP ** 
+```{r, echo = FALSE}
+
+############################################################
+##### CRP by Clinical Assessment ###########################
+##### S. aureus, P1-P14, First + Second surgery ###########
+##### ONE datapoint per Patient × Surgery ##################
+############################################################
+
+
+############################################################
+##### 1. Filter for S. aureus, P1-P14 and First/Second #####
+############################################################
+
+SA_data_CRP <- data_single_100x %>%
+  filter(
+    Pathogen == "S. aureus",
+    Patient %in% paste0("P", 1:14),
+    Surgery %in% c("First", "Second")
+  )
+
+
+############################################################
+##### 2. Prepare CRP data ##################################
+##### One datapoint per Patient × Surgery ##################
+############################################################
+
+average_data_CRP <- SA_data_CRP %>%
+  group_by(
+    Patient,
+    Surgery
+  ) %>%
+  summarise(
+    average_CRP = mean(CRP, na.rm = TRUE),
+
+    Antibiotics = first(na.omit(Antibiotics)),
+    Antibiotic_days = first(na.omit(Antibiotic_days)),
+    cohort2 = first(na.omit(cohort2)),
+    Days_since_first = first(na.omit(Days_since_first)),
+    Growth_general = first(na.omit(Growth_general)),
+    Growth_diagnostics = first(na.omit(Growth_diagnostics)),
+
+    .groups = "drop"
+  )
+
+
+############################################################
+##### 3. Split persistent cohort according to growth #######
+############################################################
+
+average_data_CRP <- average_data_CRP %>%
+  mutate(
+    cohort2_split = case_when(
+
+      cohort2 == "persistent" &
+        Growth_diagnostics == "none" ~
+        "Persistent - Growth",
+
+      cohort2 == "persistent" &
+        Growth_diagnostics != "none" ~
+        "Persistent + Growth",
+
+      TRUE ~ cohort2
+    )
+  )
+
+
+############################################################
+##### 4. Set order of clinical assessment ##################
+############################################################
+
+average_data_CRP <- average_data_CRP %>%
+  mutate(
+    cohort2_split = factor(
+      cohort2_split,
+      levels = c(
+        "First",
+        "Persistent + Growth",
+        "Persistent - Growth",
+        "completed"
+      )
+    )
+  )
+
+
+############################################################
+##### 5. Check data ########################################
+############################################################
+
+print(average_data_CRP)
+
+cat("\nNumber of datapoints per Patient × Surgery:\n")
+
+print(
+  average_data_CRP %>%
+    count(Patient, Surgery)
+)
+
+cat("\nNumber of datapoints per clinical assessment:\n")
+
+print(
+  table(
+    average_data_CRP$cohort2_split,
+    useNA = "ifany"
+  )
+)
+
+
+############################################################
+##### 6. CRP boxplot ########################################
+############################################################
+
+plot_CRP_box <- ggplot() +
+
+  # Boxplot
+  geom_boxplot(
+    data = average_data_CRP,
+    aes(
+      x = cohort2_split,
+      y = average_CRP,
+      fill = cohort2_split
+    ),
+    alpha = 0.5,
+    outlier.shape = NA,
+    color = "black"
+  ) +
+
+  # Individual patient × surgery points
+  geom_point(
+    data = average_data_CRP,
+    aes(
+      x = cohort2_split,
+      y = average_CRP,
+      fill = cohort2_split
+    ),
+    size = 4,
+    alpha = 0.8,
+    shape = 21,
+    color = "black",
+    position = position_jitter(width = 0.1)
+  ) +
+
+  # X-axis order
+  scale_x_discrete(
+    limits = c(
+      "First",
+      "Persistent + Growth",
+      "Persistent - Growth",
+      "completed"
+    )
+  ) +
+
+  # Linear CRP axis
+  scale_y_continuous(
+    limits = c(0, 320)
+  ) +
+
+  # Same colours as your other clinical-assessment plots
+  scale_fill_manual(
+    values = c(
+      "First" = "gray",
+      "Persistent + Growth" = "orange2",
+      "Persistent - Growth" = "darkslategray",
+      "completed" = "navyblue"
+    )
+  ) +
+
+  labs(
+    title = "CRP by Clinical assessment",
+    x = "Clinical Assessment",
+    y = "CRP (mg/L)"
+  ) +
+
+  theme_minimal() +
+
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    ),
+
+    plot.title = element_text(
+      margin = margin(b = 20)
+    ),
+
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      linewidth = 1
+    ),
+
+    legend.position = "none",
+
+    legend.box.margin = margin(
+      0, 20, 0, 0
+    ),
+
+    plot.background = element_rect(
+      color = NA,
+      fill = "white"
+    ),
+
+    aspect.ratio = 0.9
+  )
+
+print(plot_CRP_box)
+
+
+############################################################
+##### 7. Save plot #########################################
+############################################################
+
+ggsave(
+  "plot_CRP_comparison_clinical_assessment_First_Second.svg",
+  plot = plot_CRP_box,
+  device = "svg",
+  width = 7,
+  height = 5
+)
+
+
+############################################################
+##### 8. Summary table: median and IQR #####################
+############################################################
+
+summary_table_CRP <- average_data_CRP %>%
+  group_by(cohort2_split) %>%
+  summarise(
+    n = sum(!is.na(average_CRP)),
+
+    Median = median(
+      average_CRP,
+      na.rm = TRUE
+    ),
+
+    Q1 = quantile(
+      average_CRP,
+      0.25,
+      na.rm = TRUE
+    ),
+
+    Q3 = quantile(
+      average_CRP,
+      0.75,
+      na.rm = TRUE
+    ),
+
+    .groups = "drop"
+  )
+
+print(summary_table_CRP)
+
+
+############################################################
+##### 9. Formatted median (IQR) table ######################
+############################################################
+
+summary_table_CRP_formatted <- summary_table_CRP %>%
+  mutate(
+    Median_IQR = paste0(
+      round(Median, 1),
+      " (",
+      round(Q1, 1),
+      "–",
+      round(Q3, 1),
+      ")"
+    )
+  ) %>%
+  select(
+    cohort2_split,
+    n,
+    Median,
+    Q1,
+    Q3,
+    Median_IQR
+  )
+
+print(summary_table_CRP_formatted)
+
+
+############################################################
+##### 10. Mann–Whitney U tests #############################
+############################################################
+
+# Mann–Whitney U = Wilcoxon rank-sum test
+#
+# CRP is used in its ORIGINAL scale.
+# No log transformation is performed.
+
+mann_whitney_results_CRP <- pairwise.wilcox.test(
+  x = average_data_CRP$average_CRP,
+  g = average_data_CRP$cohort2_split,
+  p.adjust.method = "bonferroni",
+  exact = FALSE
+)
+
+print(mann_whitney_results_CRP)
+
+
+############################################################
+##### 11. Individual pairwise tests #######################
+############################################################
+
+
+##### First vs Persistent + Growth #####
+
+test_First_vs_PersistentGrowth <- wilcox.test(
+  average_CRP ~ cohort2_split,
+
+  data = average_data_CRP %>%
+    filter(
+      cohort2_split %in% c(
+        "First",
+        "Persistent + Growth"
+      )
+    ),
+
+  exact = FALSE
+)
+
+print(test_First_vs_PersistentGrowth)
+
+
+##### First vs Persistent - Growth #####
+
+test_First_vs_PersistentNoGrowth <- wilcox.test(
+  average_CRP ~ cohort2_split,
+
+  data = average_data_CRP %>%
+    filter(
+      cohort2_split %in% c(
+        "First",
+        "Persistent - Growth"
+      )
+    ),
+
+  exact = FALSE
+)
+
+print(test_First_vs_PersistentNoGrowth)
+
+
+##### First vs completed #####
+
+test_First_vs_Completed <- wilcox.test(
+  average_CRP ~ cohort2_split,
+
+  data = average_data_CRP %>%
+    filter(
+      cohort2_split %in% c(
+        "First",
+        "completed"
+      )
+    ),
+
+  exact = FALSE
+)
+
+print(test_First_vs_Completed)
+
+
+##### Persistent + Growth vs Persistent - Growth #####
+
+test_PersistentGrowth_vs_PersistentNoGrowth <- wilcox.test(
+  average_CRP ~ cohort2_split,
+
+  data = average_data_CRP %>%
+    filter(
+      cohort2_split %in% c(
+        "Persistent + Growth",
+        "Persistent - Growth"
+      )
+    ),
+
+  exact = FALSE
+)
+
+print(test_PersistentGrowth_vs_PersistentNoGrowth)
+
+
+##### Persistent + Growth vs completed #####
+
+test_PersistentGrowth_vs_Completed <- wilcox.test(
+  average_CRP ~ cohort2_split,
+
+  data = average_data_CRP %>%
+    filter(
+      cohort2_split %in% c(
+        "Persistent + Growth",
+        "completed"
+      )
+    ),
+
+  exact = FALSE
+)
+
+print(test_PersistentGrowth_vs_Completed)
+
+
+##### Persistent - Growth vs completed #####
+
+test_PersistentNoGrowth_vs_Completed <- wilcox.test(
+  average_CRP ~ cohort2_split,
+
+  data = average_data_CRP %>%
+    filter(
+      cohort2_split %in% c(
+        "Persistent - Growth",
+        "completed"
+      )
+    ),
+
+  exact = FALSE
+)
+
+print(test_PersistentNoGrowth_vs_Completed)
+
+
+############################################################
+##### 12. Pairwise results in one table ####################
+############################################################
+
+CRP_pairwise_results <- data.frame(
+
+  Comparison = c(
+    "First vs Persistent + Growth",
+    "First vs Persistent - Growth",
+    "First vs completed",
+    "Persistent + Growth vs Persistent - Growth",
+    "Persistent + Growth vs completed",
+    "Persistent - Growth vs completed"
+  ),
+
+  W = c(
+    test_First_vs_PersistentGrowth$statistic,
+    test_First_vs_PersistentNoGrowth$statistic,
+    test_First_vs_Completed$statistic,
+    test_PersistentGrowth_vs_PersistentNoGrowth$statistic,
+    test_PersistentGrowth_vs_Completed$statistic,
+    test_PersistentNoGrowth_vs_Completed$statistic
+  ),
+
+  P_value = c(
+    test_First_vs_PersistentGrowth$p.value,
+    test_First_vs_PersistentNoGrowth$p.value,
+    test_First_vs_Completed$p.value,
+    test_PersistentGrowth_vs_PersistentNoGrowth$p.value,
+    test_PersistentGrowth_vs_Completed$p.value,
+    test_PersistentNoGrowth_vs_Completed$p.value
+  )
+)
+
+
+# Bonferroni correction
+
+CRP_pairwise_results$P_adjusted_Bonferroni <-
+  p.adjust(
+    CRP_pairwise_results$P_value,
+    method = "bonferroni"
+  )
+
+print(CRP_pairwise_results)
+
+
+############################################################
+##### 13. Optional: BH/FDR-adjusted pairwise tests #########
+############################################################
+
+mann_whitney_results_CRP_BH <- pairwise.wilcox.test(
+  x = average_data_CRP$average_CRP,
+  g = average_data_CRP$cohort2_split,
+  p.adjust.method = "BH",
+  exact = FALSE
+)
+
+print(mann_whitney_results_CRP_BH)
+
+
+############################################################
+##### 14. Linear model for CRP #############################
+############################################################
+
+lm_model_CRP <- lm(
+  average_CRP ~ cohort2_split + Days_since_first,
+  data = average_data_CRP
+)
+
+# Model summary
+summary(lm_model_CRP)
+
+# Overall p-values
+anova(lm_model_CRP)
+
+```
+
+
+#** same with proportion of extracellular on y axis 
+
+```{r, echo = FALSE}
+
+
+# Create extracellular proportion
+average_intracell_data <- average_intracell_data %>%
+  mutate(
+    average_percentage_extracellular = 100 - average_percentage_intracellular
+  )
+
+# Plot
+plot_extracellular_comparison <- ggplot() +
+
+  # Base points
+  geom_point(
+    data = average_intracell_data,
+    aes(
+      x = Days_since_first,
+      y = average_percentage_extracellular,
+      fill = Growth_general
+    ),
+    size = 5,
+    alpha = 0.7,
+    shape = 21,
+    color = "black"
+  ) +
+
+  # Dotted connecting lines
+  geom_line(
+    data = average_intracell_data %>%
+      filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")),
+    aes(
+      x = Days_since_first,
+      y = average_percentage_extracellular,
+      group = interaction(Patient, Tissue)
+    ),
+    linetype = "dotted",
+    size = 0.5,
+    alpha = 0.7,
+    color = "black"
+  ) +
+
+  # Highlight Patient Pi
+  geom_line(
+    data = average_intracell_data %>% filter(Patient == "Pi"),
+    aes(
+      x = Days_since_first,
+      y = average_percentage_extracellular,
+      group = interaction(Patient, Tissue)
+    ),
+    linetype = "dotted",
+    size = 1.2,
+    color = "black",
+    alpha = 1
+  ) +
+
+  geom_point(
+    data = average_intracell_data %>% filter(Patient == "Pi"),
+    aes(
+      x = Days_since_first,
+      y = average_percentage_extracellular,
+      fill = Growth_general
+    ),
+    shape = 21,
+    color = "black",
+    size = 8,
+    stroke = 1.3,
+    alpha = 1
+  ) +
+
+  # Colours
+  scale_fill_manual(
+    values = c(
+      "yes" = "orange",
+      "no" = "darkslategray"
+    )
+  ) +
+
+  # Axes
+  scale_y_continuous(
+    limits = c(0, 100),
+    breaks = seq(0, 100, 20)
+  ) +
+
+  scale_x_continuous(
+    limits = c(0, 620),
+    breaks = x_breaks,
+    trans = custom_trans
+  ) +
+
+  # Labels
+  labs(
+    title = "Proportion of extracellular S. aureus over time",
+    x = "Time [Days]",
+    y = "Proportion of extracellular S. aureus (%)"
+  ) +
+
+  # Theme
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      size = 0.5
+    ),
+    legend.position = "none",
+    plot.background = element_rect(
+      fill = "white"
+    )
+  )
+
+print(plot_extracellular_comparison)
+
+
+```
+
+
+#** Plot histology classification (vs amount of S. aureus)** 
+```{r, echo = FALSE}
+
+
+############################################################
+# DATA PREPARATION
+############################################################
+
+data_all <- data_single_100x %>%
+  filter(
+    Pathogen == "S. aureus" &
+    cohort %in% paste0("1")
+  )
+
+
+############################################################
+# Calculate DAPI+ percentage
+############################################################
+
+percentage_data_DAPI_pos_SA <- data_all %>%
+  group_by(
+    Patient,
+    Tissue,
+    Surgery,
+    Antibiotics,
+    Antibiotic_days,
+    Amount_per_mm3,
+    cohort2,
+    outcome,
+    start_symptoms,
+    after_before,
+    Growth_general,
+    Growth_diagnostics,
+    Histopathology,
+    CRP,
+    Lk,
+    Ratio,
+    CD45_per_mm3
+  ) %>%
+  summarize(
+    Total = sum(Number),
+    Total_unclear = sum(unclear),
+    DAPI_pos_total = sum(DAPI_pos),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    Actual_total = Total - Total_unclear,
+    Percentage_DAPI_pos = 100 * DAPI_pos_total / Actual_total
+  )
+
+
+############################################################
+# Calculate absolute DAPI+ S. aureus / mm3
+############################################################
+
+percentage_data_DAPI_pos_SA <- percentage_data_DAPI_pos_SA %>%
+  mutate(
+    total_DAPI_positive_amount =
+      (Percentage_DAPI_pos / 100) * Amount_per_mm3
+  )
+
+
+############################################################
+# Calculate average amount per patient / tissue / surgery
+############################################################
+
+average_data_amount <- percentage_data_DAPI_pos_SA %>%
+  filter(
+    Surgery %in% c(
+      "First",
+      "Second",
+      "Third",
+      "Fourth",
+      "Fifth"
+    )
+  ) %>%
+  group_by(
+    Patient,
+    Tissue,
+    Surgery,
+    Antibiotics,
+    Antibiotic_days,
+    Percentage_DAPI_pos,
+    Growth_diagnostics,
+    Growth_general,
+    cohort2,
+    Histopathology
+  ) %>%
+  summarise(
+    average_amount = mean(
+      total_DAPI_positive_amount,
+      na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
+
+
+############################################################
+# Sort data
+############################################################
+
+average_data_amount <- average_data_amount %>%
+  arrange(
+    Patient,
+    Tissue,
+    Surgery
+  )
+
+
+############################################################
+# Create Growth_group
+############################################################
+
+average_data_amount <- average_data_amount %>%
+  mutate(
+    Growth_group = case_when(
+      Growth_diagnostics == "none" ~ "No growth",
+      TRUE ~ "Growth"
+    )
+  )
+
+
+############################################################
+# Set Histopathology order
+############################################################
+
+average_data_amount$Histopathology <- factor(
+  average_data_amount$Histopathology,
+  levels = c(
+    "none",
+    "chronic",
+    "chronic-active",
+    "acute-active"
+  )
+)
+
+
+############################################################
+# HISTOPATHOLOGY PLOT
+############################################################
+
+plot_average_vs_histopathology <- ggplot(
+  average_data_amount,
+  aes(
+    x = Histopathology,
+    y = average_amount
+  )
+) +
+
+  #---------------------------------------------------------
+  # Boxplots
+  #---------------------------------------------------------
+
+geom_boxplot(
+  aes(x = Histopathology, y = average_amount),
+  fill = "white",
+  alpha = 0.5,
+  outlier.shape = NA,
+  color = "black"
+) +
+
+  #---------------------------------------------------------
+  # Individual points
+  #---------------------------------------------------------
+
+  geom_point(
+    aes(fill = Growth_group),
+    size = 3,
+    shape = 21,
+    color = "black",
+    alpha = 0.8,
+    position = position_jitter(
+      width = 0.1
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Log scale
+  #---------------------------------------------------------
+
+  scale_y_log10(
+    limits = c(
+      10,
+      100000000
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Colours based on microbiological growth
+  #---------------------------------------------------------
+
+  scale_fill_manual(
+    values = c(
+      "Growth" = "orange2",
+      "No growth" = "darkslategrey"
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Labels
+  #---------------------------------------------------------
+
+  labs(
+    title = "DNA+ S. aureus / mm3 by histopathology",
+    x = "Histopathology",
+    y = "DNA+ S. aureus / mm3"
+  ) +
+
+  #---------------------------------------------------------
+  # Theme
+  #---------------------------------------------------------
+
+  theme_minimal() +
+
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    ),
+
+    plot.title = element_text(
+      margin = margin(b = 20)
+    ),
+
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      linewidth = 0.5
+    ),
+
+    legend.position = "none",
+
+    plot.margin = margin(
+      10,
+      10,
+      10,
+      10
+    ),
+
+    aspect.ratio = 1
+  )
+
+
+############################################################
+# Print plot
+############################################################
+
+print(plot_average_vs_histopathology)
+
+
+############################################################
+# Save plot
+############################################################
+
+ggsave(
+  "plot_DAPI_by_Histopathology.svg",
+  plot = plot_average_vs_histopathology,
+  device = "svg",
+  width = 7,
+  height = 5
+)
+
+
+
+
+
+```
+
+#** Histopathology vs amount of DNA+ S. aureus but surgeries seperately** 
+```{r, echo = FALSE}
+
+############################################################
+# FIRST SURGERY
+############################################################
+
+average_data_amount_First <- average_data_amount %>%
+  filter(
+    Surgery == "First"
+  )
+
+
+############################################################
+# HISTOPATHOLOGY PLOT — FIRST SURGERY
+############################################################
+
+plot_average_vs_histopathology_First <- ggplot(
+  average_data_amount_First,
+  aes(
+    x = Histopathology,
+    y = average_amount
+  )
+) +
+
+  #---------------------------------------------------------
+  # Boxplots
+  #---------------------------------------------------------
+
+  geom_boxplot(
+    aes(
+      x = Histopathology,
+      y = average_amount
+    ),
+    fill = "white",
+    alpha = 0.5,
+    outlier.shape = NA,
+    color = "black"
+  ) +
+
+  #---------------------------------------------------------
+  # Individual points
+  #---------------------------------------------------------
+
+  geom_point(
+    aes(fill = Growth_group),
+    size = 3,
+    shape = 21,
+    color = "black",
+    alpha = 0.8,
+    position = position_jitter(
+      width = 0.1
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Log scale
+  #---------------------------------------------------------
+
+  scale_y_log10(
+    limits = c(
+      10,
+      100000000
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Colours
+  #---------------------------------------------------------
+
+  scale_fill_manual(
+    values = c(
+      "Growth" = "orange2",
+      "No growth" = "darkslategrey"
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Labels
+  #---------------------------------------------------------
+
+  labs(
+    title = "DNA+ S. aureus / mm3 by histopathology — First surgery",
+    x = "Histopathology",
+    y = "DNA+ S. aureus / mm3"
+  ) +
+
+  #---------------------------------------------------------
+  # Theme
+  #---------------------------------------------------------
+
+  theme_minimal() +
+
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    ),
+
+    plot.title = element_text(
+      margin = margin(b = 20)
+    ),
+
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      linewidth = 0.5
+    ),
+
+    legend.position = "none",
+
+    plot.margin = margin(
+      10,
+      10,
+      10,
+      10
+    ),
+
+    aspect.ratio = 1
+  )
+
+
+############################################################
+# Print First surgery plot
+############################################################
+
+print(plot_average_vs_histopathology_First)
+
+
+############################################################
+# Save First surgery plot
+############################################################
+
+ggsave(
+  "plot_DAPI_by_Histopathology_First.svg",
+  plot = plot_average_vs_histopathology_First,
+  device = "svg",
+  width = 7,
+  height = 5
+)
+
+
+############################################################
+# SECOND SURGERY
+############################################################
+
+average_data_amount_Second <- average_data_amount %>%
+  filter(
+    Surgery == "Second"
+  )
+
+
+############################################################
+# HISTOPATHOLOGY PLOT — SECOND SURGERY
+############################################################
+
+plot_average_vs_histopathology_Second <- ggplot(
+  average_data_amount_Second,
+  aes(
+    x = Histopathology,
+    y = average_amount
+  )
+) +
+
+  #---------------------------------------------------------
+  # Boxplots
+  #---------------------------------------------------------
+
+  geom_boxplot(
+    aes(
+      x = Histopathology,
+      y = average_amount
+    ),
+    fill = "white",
+    alpha = 0.5,
+    outlier.shape = NA,
+    color = "black"
+  ) +
+
+  #---------------------------------------------------------
+  # Individual points
+  #---------------------------------------------------------
+
+  geom_point(
+    aes(fill = Growth_group),
+    size = 3,
+    shape = 21,
+    color = "black",
+    alpha = 0.8,
+    position = position_jitter(
+      width = 0.1
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Log scale
+  #---------------------------------------------------------
+
+  scale_y_log10(
+    limits = c(
+      10,
+      100000000
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Colours
+  #---------------------------------------------------------
+
+  scale_fill_manual(
+    values = c(
+      "Growth" = "orange2",
+      "No growth" = "darkslategrey"
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Labels
+  #---------------------------------------------------------
+
+  labs(
+    title = "DNA+ S. aureus / mm3 by histopathology — Second surgery",
+    x = "Histopathology",
+    y = "DNA+ S. aureus / mm3"
+  ) +
+
+  #---------------------------------------------------------
+  # Theme
+  #---------------------------------------------------------
+
+  theme_minimal() +
+
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    ),
+
+    plot.title = element_text(
+      margin = margin(b = 20)
+    ),
+
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      linewidth = 0.5
+    ),
+
+    legend.position = "none",
+
+    plot.margin = margin(
+      10,
+      10,
+      10,
+      10
+    ),
+
+    aspect.ratio = 1
+  )
+
+
+############################################################
+# Print Second surgery plot
+############################################################
+
+print(plot_average_vs_histopathology_Second)
+
+
+############################################################
+# Save Second surgery plot
+############################################################
+
+ggsave(
+  "plot_DAPI_by_Histopathology_Second.svg",
+  plot = plot_average_vs_histopathology_Second,
+  device = "svg",
+  width = 7,
+  height = 5
+)
+
+```
+
+
+
+
+#** Histopathological classification vs CD45 per mm3** 
+```{r, echo = FALSE}
+
+############################################################
+# CD45+ CELLS/mm3 BY HISTOPATHOLOGY
+############################################################
+
+
+############################################################
+# Calculate average CD45+ cells per patient / tissue / surgery
+############################################################
+
+average_data_CD45 <- percentage_data_DAPI_pos_SA %>%
+  filter(
+    Surgery %in% c(
+      "First",
+      "Second",
+      "Third",
+      "Fourth",
+      "Fifth"
+    )
+  ) %>%
+  group_by(
+    Patient,
+    Tissue,
+    Surgery,
+    Antibiotics,
+    Antibiotic_days,
+    cohort2,
+    Percentage_DAPI_pos,
+    Growth_general,
+    Growth_diagnostics,
+    Histopathology
+  ) %>%
+  summarise(
+    average_amount = mean(
+      CD45_per_mm3,
+      na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
+
+
+############################################################
+# Sort data
+############################################################
+
+average_data_CD45 <- average_data_CD45 %>%
+  arrange(
+    Patient,
+    Tissue,
+    Surgery
+  )
+
+
+############################################################
+# Create Growth_group
+############################################################
+
+average_data_CD45 <- average_data_CD45 %>%
+  mutate(
+    Growth_group = case_when(
+      Growth_diagnostics == "none" ~ "No growth",
+      TRUE ~ "Growth"
+    )
+  )
+
+
+############################################################
+# Set Histopathology order
+############################################################
+
+average_data_CD45$Histopathology <- factor(
+  average_data_CD45$Histopathology,
+  levels = c(
+    "none",
+    "chronic",
+    "chronic-active",
+    "acute-active"
+  )
+)
+
+
+############################################################
+# HISTOPATHOLOGY PLOT
+############################################################
+
+plot_CD45_histopathology <- ggplot(
+  average_data_CD45,
+  aes(
+    x = Histopathology,
+    y = average_amount
+  )
+) +
+
+  #---------------------------------------------------------
+  # Boxplots
+  #---------------------------------------------------------
+
+  geom_boxplot(
+    aes(
+      x = Histopathology,
+      y = average_amount
+    ),
+    fill = "white",
+    alpha = 0.5,
+    outlier.shape = NA,
+    color = "black"
+  ) +
+
+  #---------------------------------------------------------
+  # Individual points
+  #---------------------------------------------------------
+
+  geom_point(
+    aes(
+      fill = Growth_group
+    ),
+    size = 3,
+    shape = 21,
+    color = "black",
+    alpha = 0.8,
+    position = position_jitter(
+      width = 0.1
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Log scale
+  #---------------------------------------------------------
+
+  scale_y_log10(
+    limits = c(
+      5000,
+      5000000
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Colours based on microbiological growth
+  #---------------------------------------------------------
+
+  scale_fill_manual(
+    values = c(
+      "Growth" = "orange2",
+      "No growth" = "darkslategrey"
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Labels
+  #---------------------------------------------------------
+
+  labs(
+    title = "CD45+ cells/mm³ by histopathology",
+    x = "Histopathology",
+    y = expression(
+      CD45^"+ cells/mm"^3*" [log scale]"
+    )
+  ) +
+
+  #---------------------------------------------------------
+  # Theme
+  #---------------------------------------------------------
+
+  theme_minimal() +
+
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    ),
+
+    plot.title = element_text(
+      margin = margin(b = 20)
+    ),
+
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      linewidth = 1
+    ),
+
+    legend.position = "none",
+
+    legend.box.margin = margin(
+      0,
+      20,
+      0,
+      0
+    ),
+
+    plot.background = element_rect(
+      color = NA,
+      fill = "white"
+    ),
+
+    aspect.ratio = 0.9
+  )
+
+
+############################################################
+# Print plot
+############################################################
+
+print(plot_CD45_histopathology)
+
+
+############################################################
+# Save plot
+############################################################
+
+ggsave(
+  "plot_CD45_by_Histopathology.svg",
+  plot = plot_CD45_histopathology,
+  device = "svg",
+  width = 7,
+  height = 5
+)
+
+
+############################################################
+# SUMMARY TABLE
+############################################################
+
+summary_table_CD45_histopathology <- average_data_CD45 %>%
+  group_by(Histopathology) %>%
+  summarise(
+    n = sum(!is.na(average_amount)),
+
+    Median = median(
+      average_amount,
+      na.rm = TRUE
+    ),
+
+    Q1 = quantile(
+      average_amount,
+      0.25,
+      na.rm = TRUE
+    ),
+
+    Q3 = quantile(
+      average_amount,
+      0.75,
+      na.rm = TRUE
+    ),
+
+    .groups = "drop"
+  )
+
+
+############################################################
+# Print summary table
+############################################################
+
+print(summary_table_CD45_histopathology)
+
+
+############################################################
+# LOG10 TRANSFORMATION
+############################################################
+
+average_data_CD45 <- average_data_CD45 %>%
+  mutate(
+    log_average_amount = log10(average_amount)
+  )
+
+
+############################################################
+# KRUSKAL-WALLIS TEST
+############################################################
+
+kruskal_CD45_histopathology <- kruskal.test(
+  log_average_amount ~ Histopathology,
+  data = average_data_CD45
+)
+
+print(kruskal_CD45_histopathology)
+
+
+############################################################
+# PAIRWISE WILCOXON TESTS
+# Bonferroni correction
+############################################################
+
+pairwise_CD45_histopathology <- pairwise.wilcox.test(
+  average_data_CD45$log_average_amount,
+  average_data_CD45$Histopathology,
+  p.adjust.method = "bonferroni",
+  exact = FALSE
+)
+
+print(pairwise_CD45_histopathology)
+
+
+############################################################
+# LINEAR REGRESSION MODEL
+############################################################
+
+lm_CD45_histopathology <- lm(
+  log_average_amount ~ Histopathology,
+  data = average_data_CD45
+)
+
+
+############################################################
+# Regression results
+############################################################
+
+summary(lm_CD45_histopathology)
+
+
+############################################################
+# ANOVA
+############################################################
+
+anova(lm_CD45_histopathology)
+
+```
+
+
+
+#** Growth Quantification vs amount **
+```{r, echo = FALSE}
+
+# ---------------------------------------------------------
+# --- 1) Prepare Failure dataset (DNA+ amount) ---
+# ---------------------------------------------------------
+
+SA_failure <- data_single_100x %>%
+  filter(Pathogen == "S. aureus",
+         cohort == "1",
+         !Patient %in% c("P3","P4","P8"),
+         Surgery %in% c("First","Second"))
+
+# Calculate total DNA+ S. aureus per mm3
+percentage_failure <- SA_failure %>%
+  group_by(Patient, Tissue, Antibiotics, Surgery, Amount_per_mm3,
+           Growth_diagnostics, Growth_general, CRP, Lk, Ratio, CD45_per_mm3) %>%
+  summarise(
+    Total = sum(Number, na.rm=TRUE),
+    Total_unclear = sum(unclear, na.rm=TRUE),
+    DAPI_pos_total = sum(DAPI_pos, na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  mutate(total_DAPI_positive_amount = (DAPI_pos_total / (Total - Total_unclear)) * Amount_per_mm3)
+
+avg_failure <- percentage_failure %>%
+  group_by(Patient, Tissue, Antibiotics, Surgery, Growth_general, Amount_per_mm3) %>%
+  summarise(average_DNA_positive_amount = mean(total_DAPI_positive_amount, na.rm=TRUE), .groups="drop") %>%
+  mutate(Growth_group = case_when(
+    Surgery=="First" ~ "First",
+    Surgery=="Second" & Growth_general=="yes" ~ "Persistent growth"
+  ))
+
+# Keep only Second-surgery persistent failures + matching First surgery
+persistent_pairs <- avg_failure %>%
+  filter(Surgery=="Second", Growth_group=="Persistent growth") %>%
+  select(Patient, Tissue) %>% distinct()
+
+failure_final <- avg_failure %>%
+  semi_join(persistent_pairs, by=c("Patient","Tissue")) %>%
+  mutate(Group="Failure")
+
+# ---------------------------------------------------------
+# --- 2) Prepare Success dataset (DNA+ amount) ---
+# ---------------------------------------------------------
+
+SA_success <- data_single_100x %>%
+  filter(Pathogen=="S. aureus",
+         cohort=="1",
+         Surgery %in% c("First","Second"))
+
+percentage_success <- SA_success %>%
+  group_by(Patient, Tissue, Antibiotics, Surgery, Amount_per_mm3,
+           Growth_general) %>%
+  summarise(
+    Total = sum(Number, na.rm=TRUE),
+    Total_unclear = sum(unclear, na.rm=TRUE),
+    DAPI_pos_total = sum(DAPI_pos, na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  mutate(total_DAPI_positive_amount = (DAPI_pos_total / (Total - Total_unclear)) * Amount_per_mm3)
+
+avg_success <- percentage_success %>%
+  group_by(Patient, Tissue, Antibiotics, Surgery, Growth_general, Amount_per_mm3) %>%
+  summarise(average_DNA_positive_amount = mean(total_DAPI_positive_amount, na.rm=TRUE), .groups="drop") %>%
+  mutate(Growth_group = case_when(
+    Surgery=="First" ~ "First",
+    Surgery=="Second" & Growth_general=="no" ~ "No growth"
+  ))
+
+# Keep only Second-surgery "No growth" + matching First surgery
+first_pairs <- avg_success %>%
+  filter(Surgery=="First") %>%
+  select(Patient, Tissue) %>% distinct()
+
+success_pairs <- avg_success %>%
+  filter(Surgery=="Second", Growth_group=="No growth") %>%
+  semi_join(first_pairs, by=c("Patient","Tissue"))
+
+success_final <- avg_success %>%
+  semi_join(success_pairs, by=c("Patient","Tissue")) %>%
+  mutate(Group="Success")
+
+# ---------------------------------------------------------
+# --- 3) Combine Failure and Success datasets ---
+# ---------------------------------------------------------
+
+combined <- bind_rows(failure_final, success_final)
+
+# Compute median lines per group
+median_lines <- combined %>%
+  group_by(Group, Antibiotics) %>%
+  summarise(median_value = median(average_DNA_positive_amount, na.rm=TRUE), .groups="drop")
+
+# ---------------------------------------------------------
+# --- 4) Combined plot (DNA+ S. aureus / mm3) ---
+# ---------------------------------------------------------
+
+color_map <- c("Failure"="orange2", "Success"="darkslategrey")
+
+plot_combined_DNA <- ggplot() +
+  
+  # Points
+  geom_point(data=combined,
+             aes(x=Antibiotics, y=average_DNA_positive_amount,
+                 fill=Group),
+             size=7, shape=21, color="black", alpha=0.75) +
+  
+  # Connecting lines per patient/tissue
+  geom_line(data=combined,
+            aes(x=Antibiotics, y=average_DNA_positive_amount,
+                group=interaction(Patient,Tissue,Group),
+                color=Group),
+            linetype="dotted", size=0.7, alpha=0.8) +
+  
+  # Median line (grouped)
+  geom_line(data=median_lines,
+            aes(x=Antibiotics, y=median_value, group=Group, color=Group),
+            linetype="dotted", size=2.0, alpha=1.0) +
+  
+  # Median points
+  geom_point(data=median_lines,
+             aes(x=Antibiotics, y=median_value, fill=Group),
+             size=8, shape=21, color="black") +
+  
+  scale_fill_manual(values=color_map) +
+  scale_color_manual(values=color_map) +
+  scale_x_discrete(limits=c("no","yes")) +
+  scale_y_log10(limits=c(10, 100000000)) +  # Log scale like your previous DNA+ plot
+  labs(title=NULL,
+       y="DNA+ S. aureus / mm³ [log]", x="Antibiotics") +
+  
+  theme_minimal() +
+  theme(
+    legend.position="none",
+    axis.text.x = element_text(angle=45, hjust=1),
+    panel.border = element_rect(fill=NA, color="black"),
+    aspect.ratio=0.9
+  )
+
+plot_combined_DNA
+
+ggsave("plot_DNA_positive_combined.svg", plot = plot_combined_DNA, device="svg", width=7, height=5)
+
+
+# Step 4: Calculate summary statistics for median, Q1, and Q3 for each Previous_Ab group
+summary_stats <- combined %>%
+  group_by(Surgery, Group) %>%
+  summarise(
+    median_amount = median(average_DNA_positive_amount, na.rm = TRUE),
+    Q1 = quantile(average_DNA_positive_amount, 0.25, na.rm = TRUE),
+    Q3 = quantile(average_DNA_positive_amount, 0.75, na.rm = TRUE),
+    .groups = 'drop'
+  )
+
+# Print the summary statistics
+print(summary_stats)
+
+#####stats#######
+
+
+
+# Step 3: Perform the paired Wilcoxon signed-rank test
+# Pair the "Yes" and "No" values by Patient and Tissue
+wilcoxon_result <- wilcox.test(
+  x = final_filtered_data$average_amount[final_filtered_data$Surgery == "First"],
+  y = final_filtered_data$average_amount[final_filtered_data$Surgery == "Second"],
+  paired = TRUE
+)
+
+# Print the result
+print(wilcoxon_result)
+
+
+
+```
+
+#** merged DNA+ amounts with all (incl P3,4,8) **
+```{r, echo = FALSE}
+
+
+# ---------------------------------------------------------
+# --- 1) Prepare Failure dataset (DNA+ amount) ---
+# ---------------------------------------------------------
+
+SA_failure <- data_single_100x %>%
+  filter(Pathogen == "S. aureus",
+         cohort == "1",
+         Surgery %in% c("First","Second"))
+
+# Calculate total DNA+ S. aureus per mm3
+percentage_failure <- SA_failure %>%
+  group_by(Patient, Tissue, Antibiotics, Surgery, Amount_per_mm3,
+           Growth_diagnostics, Growth_general, CRP, Lk, Ratio, CD45_per_mm3) %>%
+  summarise(
+    Total = sum(Number, na.rm=TRUE),
+    Total_unclear = sum(unclear, na.rm=TRUE),
+    DAPI_pos_total = sum(DAPI_pos, na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  mutate(total_DAPI_positive_amount = (DAPI_pos_total / (Total - Total_unclear)) * Amount_per_mm3)
+
+avg_failure <- percentage_failure %>%
+  group_by(Patient, Tissue, Antibiotics, Surgery, Growth_general, Amount_per_mm3) %>%
+  summarise(average_DNA_positive_amount = mean(total_DAPI_positive_amount, na.rm=TRUE), .groups="drop") %>%
+  mutate(Growth_group = case_when(
+    Surgery=="First" ~ "First",
+    Surgery=="Second" & Growth_general=="yes" ~ "Persistent growth"
+  ))
+
+# Keep only Second-surgery persistent failures + matching First surgery
+persistent_pairs <- avg_failure %>%
+  filter(Surgery=="Second", Growth_group=="Persistent growth") %>%
+  select(Patient, Tissue) %>% distinct()
+
+failure_final <- avg_failure %>%
+  semi_join(persistent_pairs, by=c("Patient","Tissue")) %>%
+  mutate(Group="Failure")
+
+# ---------------------------------------------------------
+# --- 2) Prepare Success dataset (DNA+ amount) ---
+# ---------------------------------------------------------
+
+SA_success <- data_single_100x %>%
+  filter(Pathogen=="S. aureus",
+         cohort=="1",
+         Surgery %in% c("First","Second"))
+
+percentage_success <- SA_success %>%
+  group_by(Patient, Tissue, Antibiotics, Surgery, Amount_per_mm3,
+           Growth_general) %>%
+  summarise(
+    Total = sum(Number, na.rm=TRUE),
+    Total_unclear = sum(unclear, na.rm=TRUE),
+    DAPI_pos_total = sum(DAPI_pos, na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  mutate(total_DAPI_positive_amount = (DAPI_pos_total / (Total - Total_unclear)) * Amount_per_mm3)
+
+avg_success <- percentage_success %>%
+  group_by(Patient, Tissue, Antibiotics, Surgery, Growth_general, Amount_per_mm3) %>%
+  summarise(average_DNA_positive_amount = mean(total_DAPI_positive_amount, na.rm=TRUE), .groups="drop") %>%
+  mutate(Growth_group = case_when(
+    Surgery=="First" ~ "First",
+    Surgery=="Second" & Growth_general=="no" ~ "No growth"
+  ))
+
+# Keep only Second-surgery "No growth" + matching First surgery
+first_pairs <- avg_success %>%
+  filter(Surgery=="First") %>%
+  select(Patient, Tissue) %>% distinct()
+
+success_pairs <- avg_success %>%
+  filter(Surgery=="Second", Growth_group=="No growth") %>%
+  semi_join(first_pairs, by=c("Patient","Tissue"))
+
+success_final <- avg_success %>%
+  semi_join(success_pairs, by=c("Patient","Tissue")) %>%
+  mutate(Group="Success")
+
+# ---------------------------------------------------------
+# --- 3) Combine Failure and Success datasets ---
+# ---------------------------------------------------------
+
+combined <- bind_rows(failure_final, success_final)
+
+# Compute median lines per group
+median_lines <- combined %>%
+  group_by(Group, Antibiotics) %>%
+  summarise(median_value = median(average_DNA_positive_amount, na.rm=TRUE), .groups="drop")
+
+# ---------------------------------------------------------
+# --- 4) Combined plot (DNA+ S. aureus / mm3) ---
+# ---------------------------------------------------------
+
+color_map <- c("Failure"="orange2", "Success"="darkslategrey")
+
+plot_combined_DNA <- ggplot() +
+  
+  # Points
+  geom_point(data=combined,
+             aes(x=Antibiotics, y=average_DNA_positive_amount,
+                 fill=Group),
+             size=7, shape=21, color="black", alpha=0.75) +
+  
+  # Connecting lines per patient/tissue
+  geom_line(data=combined,
+            aes(x=Antibiotics, y=average_DNA_positive_amount,
+                group=interaction(Patient,Tissue,Group),
+                color=Group),
+            linetype="dotted", size=0.7, alpha=0.8) +
+  
+  # Median line (grouped)
+  geom_line(data=median_lines,
+            aes(x=Antibiotics, y=median_value, group=Group, color=Group),
+            linetype="dotted", size=2.0, alpha=1.0) +
+  
+  # Median points
+  geom_point(data=median_lines,
+             aes(x=Antibiotics, y=median_value, fill=Group),
+             size=8, shape=21, color="black") +
+  
+  scale_fill_manual(values=color_map) +
+  scale_color_manual(values=color_map) +
+  scale_x_discrete(limits=c("no","yes")) +
+  scale_y_log10(limits=c(10, 100000000)) +  # Log scale like your previous DNA+ plot
+  labs(title=NULL,
+       y="DNA+ S. aureus / mm³ [log]", x="Antibiotics") +
+  
+  theme_minimal() +
+  theme(
+    legend.position="none",
+    axis.text.x = element_text(angle=45, hjust=1),
+    panel.border = element_rect(fill=NA, color="black"),
+    aspect.ratio=0.9
+  )
+
+plot_combined_DNA
+
+ggsave("plot_DNA_positive_combined.svg", plot = plot_combined_DNA, device="svg", width=7, height=5)
+
+
+# Step 4: Calculate summary statistics for median, Q1, and Q3 for each Previous_Ab group
+summary_stats <- combined %>%
+  group_by(Surgery, Group) %>%
+  summarise(
+    median_amount = median(average_DNA_positive_amount, na.rm = TRUE),
+    Q1 = quantile(average_DNA_positive_amount, 0.25, na.rm = TRUE),
+    Q3 = quantile(average_DNA_positive_amount, 0.75, na.rm = TRUE),
+    .groups = 'drop'
+  )
+
+# Print the summary statistics
+print(summary_stats)
+
+#####stats#######
+
+
+
+# Step 3: Perform the paired Wilcoxon signed-rank test
+# Pair the "Yes" and "No" values by Patient and Tissue
+wilcoxon_result <- wilcox.test(
+  x = final_filtered_data$average_amount[final_filtered_data$Surgery == "First"],
+  y = final_filtered_data$average_amount[final_filtered_data$Surgery == "Second"],
+  paired = TRUE
+)
+
+# Print the result
+print(wilcoxon_result)
+
+
+
+```
+
+
+
+
+#** intracellular and CD45 for First, Persistence and Clearance for all ** 
+```{r, echo = FALSE}
+
+SA_all <- data_single_100x %>%
+  filter(Pathogen == "S. aureus" & 
+         !Patient %in% c("Pi2", "P7"))  # Exclude rows where Patient is P2 and Surgery is Fifth
+#count 
+
+
+# Calculate the percentage of DAPI+ bacteria within each patient, grouped by antibiotic status and niche
+  
+  # Calculate the percentage of intracellular and extracellular bacteria for the current patient per cluster 
+  percentage_data_intra_pos <- SA_all %>%
+    group_by(Patient, Tissue, Antibiotics, Antibiotic_days, Days_since_first, Surgery, Amount_per_mm3, Growth_diagnostics, CRP, Lk, Ratio, CD45_per_mm3) %>%
+    summarise(
+      Total = n(),
+      Total_intracellular = sum(niche == "intracellular"),
+      Percentage_intracellular = (Total_intracellular / Total) * 100,
+      percentage_extracellular = 100 - Percentage_intracellular,  # Calculate extracellular part
+      .groups = 'drop'
+    )
+  
+  
+    # Calculate the percentage of intracellular and extracellular bacteria for the current patient per every single bacterium 
+percentage_data_intra_pos2 <- SA_all %>%
+  group_by(Patient, Tissue, Antibiotics, Antibiotic_days, Days_since_first, Surgery, Amount_per_mm3, Growth_diagnostics, Growth_general, CRP, Lk, Ratio, CD45_per_mm3) %>%
+  summarise(
+    Total = sum(Number, na.rm = TRUE),  # Total count of bacteria for each group
+    Total_intracellular = sum(if_else(niche == "intracellular", Number, 0), na.rm = TRUE),  # Sum of Number where niche is intracellular
+    Percentage_intracellular = (Total_intracellular / Total) * 100,  # Percentage of intracellular
+    percentage_extracellular = 100 - Percentage_intracellular,  # Calculate extracellular percentage
+    .groups = 'drop'
+  )
+
+
+# Calculate the average percentage of DAPI+ bacteria per patient and Antibiotics status
+average_intracell_data <- percentage_data_intra_pos2 %>%
+  group_by(Patient, Tissue, Antibiotics, Antibiotic_days, Growth_general, Growth_diagnostics, Days_since_first, Surgery, CD45_per_mm3) %>%
+  summarise(average_percentage_intracellular = mean(Percentage_intracellular, na.rm = TRUE), .groups = 'drop')
+
+
+# Step 1: Add categories based on the given conditions
+average_intracell_data <- average_intracell_data %>%
+  mutate(
+    Category = case_when(
+      Surgery == "First" ~ "First",  # Assign "First" group
+      Surgery != "First" & Growth_diagnostics != "none" ~ "Growth persistence",  # Growth diagnostics other than none
+      Surgery != "First" & Growth_diagnostics == "none" ~ "Growth clearance"  # Growth diagnostics none
+    )
+  ) %>%
+  mutate(Category = factor(Category, levels = c("First", "Growth persistence", "Growth clearance")))  # Set factor levels
+
+
+
+# Step 2: Create the plot
+
+plot_growth_vs_intracell <- ggplot(data = average_intracell_data, 
+                                   aes(x = Category, y = average_percentage_intracellular)) +
+  # Add points
+  geom_point(
+    aes(fill = Category),  # Fill color based on the following cohort2_split
+    size = 3, 
+    shape = 21, 
+    color = "black", 
+    alpha = 0.8, 
+    position = position_jitter(width = 0.1)# Black outline
+  ) +
+  # Optionally add boxplots for distribution
+ geom_boxplot(data = average_intracell_data, 
+               aes(x = Category, y = average_percentage_intracellular, fill = Category),  # Map cohort2 to fill color
+               alpha = 0.5, outlier.shape = NA,  # Make the boxplot slightly transparent, hide outliers
+               color = "black") +  # Border color for the boxplots
+  # Customize colors
+  scale_fill_manual(values = c("First" = "gray", 
+                               "Growth persistence" = "orange2", 
+                               "Growth clearance" = "darkslategray")) +
+  scale_color_manual(values = c("First" = "gray", 
+                                "Growth persistence" = "orange2", 
+                                "Growth clearance" = "darkslategray")) +
+  # Labels and title
+  labs(
+    title = "Proportion of Intracellular S. aureus by Growth Outcome",
+    x = NULL,
+    y = "Proportion of intracellular [%]",
+    color = "Category",
+    fill = "Category"
+  ) +
+  scale_y_continuous(
+    limits = c(-5, 120),  
+    breaks = seq(0, 100, 20)  
+  )  +  # Adjust theme
+  theme_minimal() +
+ theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),  
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",  # Remove the legend if not needed
+    legend.box.margin = margin(0, 50, 0, 0),
+    plot.background = element_rect(color = NA, fill = "white"),
+    plot.margin = margin(10, 10, 10, 10),  # Reduce plot margins to have less space around the plot
+    aspect.ratio = 0.8  # Set aspect ratio to 0.7
+  )
+
+# Step 3: Print the plot
+print(plot_growth_vs_intracell)
+
+
+n_distinct(average_intracell_data$average_percentage_intracellular)
+
+
+
+summary_table <- average_intracell_data %>%
+  group_by(Category) %>%
+  summarise(
+    Q1 = quantile(average_percentage_intracellular, 0.25, na.rm = TRUE),
+    Median = median(average_percentage_intracellular, na.rm = TRUE),
+    Q3 = quantile(average_percentage_intracellular, 0.75, na.rm = TRUE)
+  )
+
+# Print the summary table
+print(summary_table)
+
+# Step 2: Perform Mann-Whitney U test with log10-transformed values
+mann_whitney_results_log <- pairwise.wilcox.test(
+  average_intracell_data$average_percentage_intracellular,
+  average_intracell_data$Category,
+  p.adjust.method = "bonferroni"  # Adjust p-values for multiple comparisons
+)
+
+# Step 3: Print the results
+print(mann_whitney_results_log)
+
+
+######CD45 ########
+
+# Step 2: Create the plot
+
+plot_growth_vs_intracell <- ggplot(data = average_intracell_data, 
+                                   aes(x = Category, y = CD45_per_mm3)) +
+  # Add points
+  geom_point(
+    aes(fill = Category),  # Fill color based on the following cohort2_split
+    size = 3, 
+    shape = 24, 
+    color = "black", 
+    alpha = 0.8, 
+    position = position_jitter(width = 0.1)# Black outline
+  ) +
+  # Optionally add boxplots for distribution
+ geom_boxplot(data = average_intracell_data, 
+               aes(x = Category, y = CD45_per_mm3, fill = Category),  # Map cohort2 to fill color
+               alpha = 0.5, outlier.shape = NA,  # Make the boxplot slightly transparent, hide outliers
+               color = "black") +  # Border color for the boxplots
+  # Customize colors
+  scale_fill_manual(values = c("First" = "gray", 
+                               "Growth persistence" = "orange2", 
+                               "Growth clearance" = "darkslategray")) +
+  scale_color_manual(values = c("First" = "gray", 
+                                "Growth persistence" = "orange2", 
+                                "Growth clearance" = "darkslategray")) +
+  # Labels and title
+  labs(
+    title = "Proportion of Intracellular S. aureus by Growth Outcome",
+    x = NULL,
+    y = "Proportion of intracellular [%]",
+    color = "Category",
+    fill = "Category"
+  ) +
+  scale_y_log10(limits = c(1000, 10000000)) +
+  # Custom fill colors for the Surgery_Group
+  theme_minimal() +
+ theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),  
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",  # Remove the legend if not needed
+    legend.box.margin = margin(0, 50, 0, 0),
+    plot.background = element_rect(color = NA, fill = "white"),
+    plot.margin = margin(10, 10, 10, 10),  # Reduce plot margins to have less space around the plot
+    aspect.ratio = 0.8  # Set aspect ratio to 0.7
+  )
+
+# Step 3: Print the plot
+print(plot_growth_vs_intracell)
+
+
+n_distinct(average_intracell_data$average_percentage_intracellular)
+
+
+
+summary_table <- average_intracell_data %>%
+  group_by(Category) %>%
+  summarise(
+    Q1 = quantile(average_percentage_intracellular, 0.25, na.rm = TRUE),
+    Median = median(average_percentage_intracellular, na.rm = TRUE),
+    Q3 = quantile(average_percentage_intracellular, 0.75, na.rm = TRUE)
+  )
+
+# Print the summary table
+print(summary_table)
+
+
+# Step 1: Log10-transform CD45_per_mm3
+average_intracell_data <- average_intracell_data %>%
+  mutate(log10_CD45_per_mm3 = log10(CD45_per_mm3))
+
+# Step 2: Perform Mann-Whitney U test with log10-transformed values
+mann_whitney_results_log <- pairwise.wilcox.test(
+  average_intracell_data$average_percentage_intracellular,
+  average_intracell_data$Category,
+  p.adjust.method = "bonferroni"  # Adjust p-values for multiple comparisons
+)
+
+# Step 3: Print the results
+print(mann_whitney_results_log)
+
+# Step 1: Log10-transform CD45_per_mm3
+average_intracell_data2 <- average_intracell_data %>%
+  mutate(log10_CD45_per_mm3 = log10(CD45_per_mm3))
+
+
+
+```
+
+#** intracellular and CD45 for First, Persistence and Clearance 11 Patient ** 
+```{r, echo = FALSE}
+
+# Filter dataset for S. aureus, exclude specific patients, and only first and second surgery
+SA_filtered <- data_single_100x %>%
+  filter(
+    Pathogen == "S. aureus",
+    !Patient %in% c("P3", "P4", "P8", "Pi2", "P7"),
+    Surgery %in% c("First", "Second")  # Only first and second surgeries
+  )
+
+# Calculate the percentage of intracellular/extracellular bacteria per patient
+percentage_data_intra_pos2 <- SA_filtered %>%
+  group_by(Patient, Tissue, Antibiotics, Antibiotic_days, Days_since_first, Surgery, Amount_per_mm3, Growth_diagnostics, Growth_general, CRP, Lk, Ratio, CD45_per_mm3) %>%
+  summarise(
+    Total = sum(Number, na.rm = TRUE),  # Total count of bacteria for each group
+    Total_intracellular = sum(if_else(niche == "intracellular", Number, 0), na.rm = TRUE),  
+    Percentage_intracellular = (Total_intracellular / Total) * 100,  
+    percentage_extracellular = 100 - Percentage_intracellular,  
+    .groups = 'drop'
+  )
+
+# Calculate average intracellular % per patient
+average_intracell_data <- percentage_data_intra_pos2 %>%
+  group_by(Patient, Tissue, Antibiotics, Antibiotic_days, Growth_general, Growth_diagnostics, Days_since_first, Surgery, CD45_per_mm3) %>%
+  summarise(
+    average_percentage_intracellular = mean(Percentage_intracellular, na.rm = TRUE), 
+    .groups = 'drop'
+  )
+
+# Add categories based on surgery and growth diagnostics
+average_intracell_data <- average_intracell_data %>%
+  mutate(
+    Category = case_when(
+      Surgery == "First" ~ "First",
+      Surgery != "First" & Growth_diagnostics != "none" ~ "Growth persistence",
+      Surgery != "First" & Growth_diagnostics == "none" ~ "Growth clearance"
+    )
+  ) %>%
+  mutate(Category = factor(Category, levels = c("First", "Growth persistence", "Growth clearance")))
+
+# Step 2: Create the plot
+
+plot_growth_vs_intracell <- ggplot(data = average_intracell_data, 
+                                   aes(x = Category, y = average_percentage_intracellular)) +
+  # Add points
+  geom_point(
+    aes(fill = Category),  # Fill color based on the following cohort2_split
+    size = 5, 
+    shape = 21, 
+    color = "black", 
+    alpha = 0.8, 
+    position = position_jitter(width = 0.1)# Black outline
+  ) +
+  # Optionally add boxplots for distribution
+ geom_boxplot(data = average_intracell_data, 
+               aes(x = Category, y = average_percentage_intracellular, fill = Category),  # Map cohort2 to fill color
+               alpha = 0.5, outlier.shape = NA,  # Make the boxplot slightly transparent, hide outliers
+               color = "black") +  # Border color for the boxplots
+  # Customize colors
+  scale_fill_manual(values = c("First" = "gray", 
+                               "Growth persistence" = "orange2", 
+                               "Growth clearance" = "darkslategray")) +
+  scale_color_manual(values = c("First" = "gray", 
+                                "Growth persistence" = "orange2", 
+                                "Growth clearance" = "darkslategray")) +
+  # Labels and title
+  labs(
+    title = NULL,
+    x = NULL,
+    y = "Proportion of intracellular [%]",
+    color = "Category",
+    fill = "Category"
+  ) +
+  scale_y_continuous(
+    limits = c(-5, 120),  
+    breaks = seq(0, 100, 20)  
+  )  +  # Adjust theme
+  theme_minimal() +
+ theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),  
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",  # Remove the legend if not needed
+    legend.box.margin = margin(0, 50, 0, 0),
+    plot.background = element_rect(color = NA, fill = "white"),
+    plot.margin = margin(10, 10, 10, 10),  # Reduce plot margins to have less space around the plot
+    aspect.ratio = 0.8  # Set aspect ratio to 0.7
+  )
+
+# Step 3: Print the plot
+
+print(plot_growth_vs_intracell)
+
+
+ggsave("plot_DAPI_comparison_median.svg", plot = plot_growth_vs_intracell, device = "svg", width = 7, height = 5)
+
+n_distinct(average_intracell_data$average_percentage_intracellular)
+
+
+
+summary_table <- average_intracell_data %>%
+  group_by(Category) %>%
+  summarise(
+    Q1 = quantile(average_percentage_intracellular, 0.25, na.rm = TRUE),
+    Median = median(average_percentage_intracellular, na.rm = TRUE),
+    Q3 = quantile(average_percentage_intracellular, 0.75, na.rm = TRUE)
+  )
+
+# Print the summary table
+print(summary_table)
+
+# Step 2: Perform Mann-Whitney U test with log10-transformed values
+mann_whitney_results_log <- pairwise.wilcox.test(
+  average_intracell_data$average_percentage_intracellular,
+  average_intracell_data$Category,
+  p.adjust.method = "bonferroni"  # Adjust p-values for multiple comparisons
+)
+
+# Step 3: Print the results
+print(mann_whitney_results_log)
+
+
+######CD45 ########
+
+# Step 2: Create the plot
+
+plot_growth_vs_intracell <- ggplot(data = average_intracell_data, 
+                                   aes(x = Category, y = CD45_per_mm3)) +
+  # Add points
+  geom_point(
+    aes(fill = Category),  # Fill color based on the following cohort2_split
+    size = 5, 
+    shape = 24, 
+    color = "black", 
+    alpha = 0.8, 
+    position = position_jitter(width = 0.1)# Black outline
+  ) +
+  # Optionally add boxplots for distribution
+ geom_boxplot(data = average_intracell_data, 
+               aes(x = Category, y = CD45_per_mm3, fill = Category),  # Map cohort2 to fill color
+               alpha = 0.5, outlier.shape = NA,  # Make the boxplot slightly transparent, hide outliers
+               color = "black") +  # Border color for the boxplots
+  # Customize colors
+  scale_fill_manual(values = c("First" = "gray", 
+                               "Growth persistence" = "orange2", 
+                               "Growth clearance" = "darkslategray")) +
+  scale_color_manual(values = c("First" = "gray", 
+                                "Growth persistence" = "orange2", 
+                                "Growth clearance" = "darkslategray")) +
+  # Labels and title
+  labs(
+    title = NULL,
+    x = NULL,
+    y = "Tissue leukocytes / mm³ [log]",
+    color = "Category",
+    fill = "Category"
+  ) +
+  scale_y_log10(limits = c(1000, 10000000)) +
+  # Custom fill colors for the Surgery_Group
+  theme_minimal() +
+ theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),  
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",  # Remove the legend if not needed
+    legend.box.margin = margin(0, 50, 0, 0),
+    plot.background = element_rect(color = NA, fill = "white"),
+    plot.margin = margin(10, 10, 10, 10),  # Reduce plot margins to have less space around the plot
+    aspect.ratio = 0.8  # Set aspect ratio to 0.7
+  )
+
+# Step 3: Print the plot
+print(plot_growth_vs_intracell)
+
+
+ggsave("plot_DAPI_comparison_median.svg", plot = plot_growth_vs_intracell, device = "svg", width = 7, height = 5)
+
+
+n_distinct(average_intracell_data$average_percentage_intracellular)
+
+
+
+summary_table <- average_intracell_data %>%
+  group_by(Category) %>%
+  summarise(
+    Q1 = quantile(CD45_per_mm3, 0.25, na.rm = TRUE),
+    Median = median(CD45_per_mm3, na.rm = TRUE),
+    Q3 = quantile(CD45_per_mm3, 0.75, na.rm = TRUE)
+  )
+
+# Print the summary table
+print(summary_table)
+
+
+# Step: Perform pairwise Mann-Whitney U test on log10-transformed CD45 values
+mann_whitney_cd45_log <- pairwise.wilcox.test(
+  x = log10(average_intracell_data$CD45_per_mm3),
+  g = average_intracell_data$Category,
+  p.adjust.method = "bonferroni"  # Adjust p-values for multiple comparisons
+)
+
+# Print the results
+print(mann_whitney_cd45_log)
+
+
+
+
+
+```
+
+
+
+
+
+
+#** ab in tissues  ** 
+
+```{r, echo = FALSE}
+
+
+excel_file <- "/Users/bmorin/Documents/Docs_PhD/Documents/R/201224_ab_in_tissues.xlsx"
+data_ab <- read_excel(excel_file)
+
+
+mean_MIC <- 0.22  # Replace this with the actual mean_MIC value
+
+
+plot_ab <- ggplot(data = data_ab, aes(x = Patient, y = Free_concentration)) +
+  # Dotted arrows from mean_MIC line to dots (behind the dots)
+  geom_segment(
+    aes(x = Patient, xend = Patient, y = mean_MIC, yend = Free_concentration),
+    linetype = "dotted", size = 1, color = "gray",
+    arrow = arrow(length = unit(0.2, "cm"))
+  ) +
+  
+  # Dot plot (drawn after arrows to overlay them)
+  geom_point(size = 7, color = "black", shape = 21, fill = "navyblue", stroke = 0.7, alpha = 0.7) +
+  
+  # Horizontal line for mean_MIC
+  geom_hline(yintercept = mean_MIC, color = "brown", linetype = "solid", size = 1) +
+  
+  # Add "mean MIC" annotation below the brown line
+  annotate(
+    "text",
+    x = 1.3,  # Horizontal position (adjust as needed for alignment)
+    y = mean_MIC - 1,  # Vertical position slightly below the line
+    label = "mean MIC S. aureus",
+    color = "brown",
+    size = 4,
+    hjust = 0.5
+  ) +
+  
+  # Vertical text for fold_MIC annotations
+  geom_text(
+    aes(x = Patient, y = (Free_concentration + mean_MIC) / 2, label = paste0("x", fold_MIC)), 
+    color = "black", size = 5, angle = 90, vjust = -0.5  # Vertical text with proper positioning
+  ) +
+  
+  # Labels and scaling
+  labs(
+    title = "Interstitial fluid concentration of flucloxacillin",
+    x = NULL,
+    y = "Interstitial fluid concentration [µg/ml]"
+  ) +
+  
+  # Set x-axis ticks to 1, 2, 3 with smaller space between them
+  scale_x_continuous(
+    breaks = c(1, 2, 3),  # Set x-axis ticks to 1, 2, 3
+    expand = c(0.2, 0.2)  # Reduces space between the ticks
+  ) +
+  
+  # Set y-axis range
+  scale_y_continuous(limits = c(-2, 25)) +  # Set y-axis range
+  
+  # Theme adjustments
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),  
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",  # Keep the legend removed
+    plot.background = element_rect(color = NA, fill = "white"),
+    plot.margin = margin(10, 10, 10, 10),  
+    aspect.ratio = 0.9  
+  )
+
+# Print the plot
+print(plot_ab)
+
+# Calculate the mean of Free_concentration and fold_MIC
+mean_values <- data_ab %>%
+  summarise(
+    mean_Free_concentration = mean(Free_concentration, na.rm = TRUE),  # Mean of Free_concentration
+    mean_fold_MIC = mean(fold_MIC, na.rm = TRUE)  # Mean of fold_MIC
+  )
+
+# Print the result
+mean_values
+
+ggsave("plot_DAPI_comparison_median.svg", plot = plot_ab, device = "svg", width = 7, height = 5)
+
+```
+
+#** Growth vs amount in all of them ** 
+
+```{r, echo = FALSE}
+
+data_all <- data_single_100x %>%
+  filter(Pathogen == "S. aureus" & 
+         cohort %in% paste0("1")) 
+
+# Calculate the percentage of DAPI+ bacteria within each patient, grouped by antibiotic status and niche
+percentage_data_DAPI_pos_SA <- data_all %>%
+  group_by(Patient, Tissue, Surgery, Antibiotics, Antibiotic_days, Amount_per_mm3, cohort2, outcome, start_symptoms, after_before, Growth_general, Growth_diagnostics, CRP, Lk, Ratio, CD45_per_mm3) %>%
+  summarize(Total = sum(Number),  # Total bacteria for each patient and niche
+            Total_unclear = sum(unclear),  # Sum of unclear bacteria
+            DAPI_pos_total = sum(DAPI_pos)) %>%
+  mutate(Actual_total = Total - Total_unclear,  # Subtract unclear bacteria
+         Percentage_DAPI_pos = 100 * DAPI_pos_total / Actual_total)
+
+
+#2nd add normalise to DAPI + bacteria /mm3 only 
+
+percentage_data_DAPI_pos_SA <- percentage_data_DAPI_pos_SA %>%
+  mutate(
+    total_DAPI_positive_amount = (Percentage_DAPI_pos / 100) * Amount_per_mm3
+  )
+
+# Step 1: Calculate the average amount per patient and surgery grouping
+average_data_amount <- percentage_data_DAPI_pos_SA %>%
+  # Group surgeries as "First" vs. "Second" (exclude "Third")
+  filter(Surgery %in% c("First", "Second", "Third", "Fourth", "Fifth")) %>%  # Exclude other surgeries
+  group_by(Patient, Tissue, Surgery, Antibiotics, Antibiotic_days, Percentage_DAPI_pos, Growth_diagnostics, Growth_general, cohort2) %>%
+  summarise(average_amount = mean(total_DAPI_positive_amount, na.rm = TRUE), .groups = 'drop')
+
+
+# Step 2: Sort data by Patient, Tissue, and Surgery
+average_data_amount <- average_data_amount %>%
+  arrange(Patient, Tissue, Surgery)
+
+
+# Add a new column for group classification
+average_data_amount <- average_data_amount %>%
+  mutate(
+    Growth_group = case_when(
+      Growth_diagnostics == "none" ~ "No growth",  # Tissues with "none" are classified as "No growth"
+      TRUE ~ "Growth"  # All other cases are classified as "Growth"
+    )
+  )
+
+
+
+# Create the plot for "First" Surgery only
+plot_average_vs_following_first <- ggplot(average_data_amount, aes(x = Growth_group, y = average_amount)) +
+  # Add points
+  geom_point(
+    aes(fill = Growth_group),  # Fill color based on the following cohort2_split
+    size = 3, 
+    shape = 21, 
+    color = "black", 
+    alpha = 0.8, 
+    position = position_jitter(width = 0.1)# Black outline
+  ) +
+  # Optionally add boxplots for distribution
+ geom_boxplot(data = average_data_amount, 
+               aes(x = Growth_group, y = average_amount, fill = Growth_group),  # Map cohort2 to fill color
+               alpha = 0.5, outlier.shape = NA,  # Make the boxplot slightly transparent, hide outliers
+               color = "black") +  # Border color for the boxplots
+  
+   # Add log scale for the y-axis
+  scale_y_log10(limits = c(10, 100000000)) +
+  # Set colors for following_cohort2_split
+  scale_fill_manual(
+    values = c(
+      "Growth" = "orange2", 
+      "No growth" = "darkslategrey"
+    )
+  ) +
+  # Customize labels
+  labs(
+    title = "DNA+ S. aureus / mm3 by growth",
+    x = "Microbiological growth",
+    y = "DNA+ S. aureus / mm3",
+    fill = "Following Cohort Assessment"
+  ) +
+  # Theme adjustments
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),  # Rotate x-axis labels
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    legend.position = "none",
+    plot.margin = margin(10, 10, 10, 10),
+    aspect.ratio = 1
+  )
+
+# Print the plot
+print(plot_average_vs_following_first)
+
+
+
+
+# Create a summary table with median and quartiles
+summary_table <- average_data_amount %>%
+  group_by(Growth_group) %>%  # Group by cohort2
+  summarise(
+    Median = median(average_amount, na.rm = TRUE),
+    Q1 = quantile(average_amount, 0.25, na.rm = TRUE),  # 1st quartile (25th percentile)
+    Q3 = quantile(average_amount, 0.75, na.rm = TRUE)   # 3rd quartile (75th percentile)
+  )
+
+# Print the summary table
+print(summary_table)
+
+####stats ####
+
+
+# Add a log-transformed column for the average amount
+data_first_surgery <- average_data_amount %>%
+  mutate(log_average_amount = log10(average_amount))
+
+
+# Filter the data for the three groups: "Completed", "Persistent - Growth", and "Persistent + Growth"
+filtered_data <- data_first_surgery %>%
+  filter(Growth_group %in% c("No growth", "Growth"))
+
+# Perform pairwise Mann-Whitney U test on the log-transformed data
+mann_whitney_results_log <- pairwise.wilcox.test(
+  filtered_data$log_average_amount,  # Log-transformed variable to test
+  filtered_data$Growth_group,  # Grouping variable
+  p.adjust.method = "bonferroni"  # Adjust p-values for multiple comparisons
+)
+
+# Print the results
+print(mann_whitney_results_log)
+
+
+
+# Step 2: Compute ROC curve for "Microbiological Persistence" vs "No Growth"
+roc_grouped <- roc(
+  response = average_data_amount$Growth_group, 
+  predictor = average_data_amount$average_amount,
+  levels = c("No growth", "Growth")
+)
+
+# Step 3: Compute confidence intervals for ROC curve
+ci_roc_grouped <- ci.se(roc_grouped, specificities = seq(0, 1, 0.01))  # CI for specificities
+ci_roc_grouped_df <- data.frame(
+  specificity = as.numeric(rownames(ci_roc_grouped)),
+  lower = ci_roc_grouped[, 1],
+  upper = ci_roc_grouped[, 3]
+)
+
+# Calculate AUC
+auc_grouped <- auc(roc_grouped)
+
+# Plot the ROC curve
+par(xaxs = "i")  # Tighten x-axis scaling to avoid extra space
+plot(
+  roc_grouped,
+  col = "darkslategrey",
+  main = "ROC Curve: Microbiological Persistence vs No Growth",
+  xlim = c(0, 1), ylim = c(0, 1),  # Ensure axes go from 0 to 1
+  xlab = "1 - Specificity", ylab = "Sensitivity",
+  asp = 1  # Set aspect ratio to 1 for a square plot
+)
+
+# Add confidence intervals as polygons
+polygon(
+  x = c(ci_roc_grouped_df$specificity, rev(ci_roc_grouped_df$specificity)),
+  y = c(ci_roc_grouped_df$lower, rev(ci_roc_grouped_df$upper)),
+  col = rgb(34, 139, 34, maxColorValue = 500, alpha = 50),  # Transparent green
+  border = NA
+)
+
+# Alternatively, add AUC to the legend
+legend(
+  "bottomleft", 
+  legend = c(paste("AUC =", round(auc_grouped, 3))),
+  text.col = "darkslategrey",
+  bty = "n"  # No box around the legend
+)
+
+
+
+# Step 5: Calculate Youden's Index for the grouped ROC curve
+youden_grouped <- roc_grouped$sensitivities + roc_grouped$specificities - 1
+optimal_cutpoint_grouped <- roc_grouped$thresholds[which.max(youden_grouped)]  # Optimal threshold
+optimal_sensitivity_grouped <- roc_grouped$sensitivities[which.max(youden_grouped)]  # Sensitivity
+optimal_specificity_grouped <- roc_grouped$specificities[which.max(youden_grouped)]  # Specificity
+
+cat("For the grouped ROC curve (Microbiological Persistence vs No Growth):\n")
+cat("Optimal Youden's Index:", max(youden_grouped), "\n")
+cat("Optimal cutpoint:", optimal_cutpoint_grouped, "\n")
+cat("Sensitivity:", optimal_sensitivity_grouped, "\n")
+cat("Specificity:", optimal_specificity_grouped, "\n")
+
+
+# Extract all thresholds, sensitivities, and specificities
+roc_details <- data.frame(
+  threshold = roc_grouped$thresholds,
+  sensitivity = roc_grouped$sensitivities,
+  specificity = roc_grouped$specificities
+)
+
+# Display the full list of thresholds, sensitivities, and specificities
+print(roc_details)
+
+
+distances <- sqrt((1 - roc_grouped$sensitivities)^2 + (1 - roc_grouped$specificities)^2)
+optimal_cutpoint_distance <- roc_grouped$thresholds[which.min(distances)]
+
+
+
+
+ggsave("plot_DAPI_comparison_median.svg", plot = plot_average_vs_following_first, device = "svg", width = 7, height = 5)
+
+
+###### same but with quantitative analysis #######
+
+
+# Set the desired order
+average_data_amount$Growth_diagnostics <- factor(
+  average_data_amount$Growth_diagnostics,
+  levels = c("a lot", "medium", "little", "none")
+)
+
+# Create the plot
+plot_average_vs_diagnostics <- ggplot(
+  average_data_amount,
+  aes(x = Growth_diagnostics, y = average_amount)
+) +
+  
+  # Boxplots
+  geom_boxplot(
+    aes(fill = Growth_diagnostics),
+    alpha = 0.5,
+    outlier.shape = NA,
+    color = "black"
+  ) +
+  
+  # Jittered points
+  geom_point(
+    aes(fill = Growth_diagnostics),
+    size = 3,
+    shape = 21,
+    color = "black",
+    alpha = 0.8,
+    position = position_jitter(width = 0.1)
+  ) +
+  
+  # Log scale
+  scale_y_log10(limits = c(10, 100000000)) +
+  
+  # Fill colors
+  scale_fill_manual(values = c(
+    "a lot" = "orange2",
+    "medium" = "orange2",
+    "little" = "orange2",
+    "none" = "darkslategrey"
+  )) +
+  
+  # Labels
+  labs(
+    title = "DNA+ S. aureus / mm3 by growth diagnostics",
+    x = "Growth diagnostics",
+    y = "DNA+ S. aureus / mm3"
+  ) +
+  
+  # Theme
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(margin = margin(b = 20)),
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.5),
+    legend.position = "none",
+    plot.margin = margin(10, 10, 10, 10),
+    aspect.ratio = 1
+  )
+
+# Print the plot
+print(plot_average_vs_diagnostics)
+
+
+ggsave(
+  "plot_average_vs_diagnostics",
+  plot = plot_average_vs_diagnostics,
+  device = svglite::svglite,
+  width = 7,
+  height = 5,
+  units = "in",
+  bg = "white"
+)
+
+#### statististics, regression model #####
+
+average_data_amount$Growth_diagnostics <- factor(
+  average_data_amount$Growth_diagnostics,
+  levels = c("a lot", "medium", "little", "none")
+)
+
+# Log10 transform DNA+ S. aureus amount
+average_data_amount$log10_average_amount <- log10(average_data_amount$average_amount)
+
+# Linear regression model
+growth_diagnostic_model <- lm(
+  log10_average_amount ~ Growth_diagnostics,
+  data = average_data_amount
+)
+
+# View results
+summary(growth_diagnostic_model)
+
+#### ANOVA with a post test for linear trend #####
+
+average_data_amount$Growth_score <- c(
+  "a lot" = 4,
+  "medium" = 3,
+  "little" = 2,
+  "none" = 1
+)[average_data_amount$Growth_diagnostics]
+
+trend_model <- lm(
+  log10_average_amount ~ Growth_score,
+  data = average_data_amount
+)
+
+summary(trend_model)
+
+
+
+
+```
+
+
+
+#** Clinical groups vs proportion of DNA+ **
+
+```{r, echo = FALSE}
+
+
+############################################################
+##### PROPORTION OF DNA+ S. aureus – FIRST VS SECOND #######
+############################################################
+
+# Use the same dataset and grouping as the DNA+ amount figure
+average_data_proportion_first_second <- average_data_amount %>%
+  filter(
+    Surgery %in% c("First", "Second")
+  ) %>%
+  mutate(
+    figure_group = case_when(
+      Surgery == "First" ~ "First",
+
+      Surgery == "Second" &
+        cohort2_split == "Persistent + Growth" ~
+        "Persistent + Growth",
+
+      Surgery == "Second" &
+        cohort2_split == "Persistent - Growth" ~
+        "Persistent - Growth",
+
+      Surgery == "Second" &
+        cohort2_split == "completed" ~
+        "completed",
+
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(figure_group)) %>%
+  mutate(
+    figure_group = factor(
+      figure_group,
+      levels = c(
+        "First",
+        "Persistent + Growth",
+        "Persistent - Growth",
+        "completed"
+      )
+    )
+  )
+
+
+############################################################
+##### CHECK GROUPS #########################################
+############################################################
+
+table(average_data_proportion_first_second$figure_group)
+
+
+############################################################
+##### PLOT #################################################
+############################################################
+
+plot_proportion_first_second <- ggplot(
+  average_data_proportion_first_second,
+  aes(
+    x = figure_group,
+    y = Percentage_DAPI_pos,
+    fill = figure_group
+  )
+) +
+
+  geom_boxplot(
+    alpha = 0.5,
+    outlier.shape = NA,
+    color = "black"
+  ) +
+
+  geom_point(
+    size = 3,
+    alpha = 0.8,
+    shape = 21,
+    color = "black",
+    position = position_jitter(width = 0.1)
+  ) +
+
+  scale_x_discrete(
+    limits = c(
+      "First",
+      "Persistent + Growth",
+      "Persistent - Growth",
+      "completed"
+    ),
+    drop = FALSE
+  ) +
+
+  scale_y_continuous(
+    limits = c(0, 100),
+    breaks = seq(0, 100, 20)
+  ) +
+
+  scale_fill_manual(
+    values = c(
+      "completed" = "navyblue",
+      "Persistent + Growth" = "orange2",
+      "Persistent - Growth" = "darkslategray",
+      "First" = "gray"
+    ),
+    drop = FALSE
+  ) +
+
+  labs(
+    title = "Proportion of DNA+ S. aureus",
+    x = "Clinical Assessment",
+    y = "Proportion of DNA+ S. aureus (%)"
+  ) +
+
+  theme_minimal() +
+
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    ),
+    plot.title = element_text(
+      margin = margin(b = 20)
+    ),
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      size = 1
+    ),
+    legend.position = "none",
+    plot.background = element_rect(
+      color = NA,
+      fill = "white"
+    ),
+    aspect.ratio = 0.9
+  )
+
+
+print(plot_proportion_first_second)
+
+
+############################################################
+##### SAVE FIGURE ##########################################
+############################################################
+
+ggsave(
+  "plot_proportion_DNA_first_second_surgery.svg",
+  plot = plot_proportion_first_second,
+  device = svglite::svglite,
+  width = 7,
+  height = 5,
+  units = "in",
+  bg = "white"
+)
+
+```
+
+
+
+```
+
+
+
+
+
+
+
+
+
